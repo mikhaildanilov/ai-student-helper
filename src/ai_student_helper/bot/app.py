@@ -1,6 +1,7 @@
 import asyncio
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import (
     CallbackQuery,
     ChosenInlineResult,
@@ -90,11 +91,22 @@ def create_dispatcher(service: BotService) -> Dispatcher:
     return dispatcher
 
 
+def create_bot(settings: Settings) -> Bot:
+    """Создать Telegram-бота с необязательным proxy для Telegram Bot API."""
+
+    session = (
+        AiohttpSession(proxy=settings.telegram_proxy_url.strip())
+        if settings.telegram_proxy_url.strip()
+        else None
+    )
+    return Bot(token=settings.telegram_bot_token, session=session)
+
+
 async def run_bot(settings: Settings) -> None:
     """Запустить long polling и периодический claim доставок."""
 
     api_client = BotApiClient(settings.api_base_url, settings.bot_api_token)
-    bot = Bot(token=settings.telegram_bot_token)
+    bot = create_bot(settings)
     service = BotService(
         api_client,
         AiogramTelegramGateway(bot),

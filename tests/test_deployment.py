@@ -109,6 +109,8 @@ def test_compose_environment_isolation() -> None:
     assert "DATABASE_URL" not in bot_env
     assert not [key for key in bot_env if key.startswith("RABBITMQ")]
     assert not [key for key in bot_env if key.startswith("GIGACHAT")]
+    assert "TELEGRAM_PROXY_URL" in bot_env
+    assert "host.docker.internal:host-gateway" in services["bot"]["extra_hosts"]
     api_env = service_environment(services["api"])
     assert not [key for key in api_env if key.startswith("GIGACHAT")]
     assert "TELEGRAM_BOT_TOKEN" not in api_env
@@ -232,5 +234,6 @@ def test_dockerfile_and_monitoring_assets() -> None:
         "DAGSTER_DB_PASSWORD=",
         "GRAFANA_DB_PASSWORD=",
         "GRAFANA_ADMIN_PASSWORD=",
+        "TELEGRAM_PROXY_URL=",
     ):
         assert key in env_example

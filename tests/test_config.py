@@ -9,6 +9,7 @@ def test_settings_read_from_environment(monkeypatch) -> None:
     monkeypatch.setenv("BOT_API_TOKEN", "bot-secret")
     monkeypatch.setenv("OPERATOR_API_TOKEN", "operator-secret")
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "telegram-secret")
+    monkeypatch.setenv("TELEGRAM_PROXY_URL", "socks5://proxy:1080")
     monkeypatch.setenv("GIGACHAT_CREDENTIALS", "gigachat-secret")
     monkeypatch.setenv("GIGACHAT_BASE_URL", "https://gigachat.example/api/v1")
     monkeypatch.setenv("EMBEDDING_MODEL_ID", "Qwen/Qwen3-Embedding-0.6B-int8-onnx")
@@ -30,6 +31,7 @@ def test_settings_read_from_environment(monkeypatch) -> None:
     assert settings.bot_api_token == "bot-secret"
     assert settings.operator_api_token == "operator-secret"
     assert settings.telegram_bot_token == "telegram-secret"
+    assert settings.telegram_proxy_url == "socks5://proxy:1080"
     assert settings.gigachat_credentials == "gigachat-secret"
     assert settings.gigachat_base_url == "https://gigachat.example/api/v1"
     assert settings.embedding_model_id == "Qwen/Qwen3-Embedding-0.6B-int8-onnx"
@@ -52,3 +54,4 @@ def test_settings_default_paths() -> None:
     assert settings.sources_path == Path("data/sources.yaml")
     assert settings.artifacts_dir == Path("artifacts")
     assert settings.prompts_dir == Path("prompts")
+    assert settings.telegram_proxy_url == ""

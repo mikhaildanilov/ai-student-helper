@@ -2,14 +2,17 @@ import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from aiogram.client.session.aiohttp import AiohttpSession
 from sqlalchemy import select
 
+from ai_student_helper.bot.app import create_bot
 from ai_student_helper.bot.handlers import BUSY_TEXT, PLACEHOLDER_TEXT
 from ai_student_helper.bot.telegram import (
     MessageNotModifiedError,
     TelegramPermanentError,
     TelegramTransientError,
 )
+from ai_student_helper.config import Settings
 from ai_student_helper.db.models import (
     Delivery,
     Dialog,
@@ -341,6 +344,36 @@ async def test_failed_query_sends_generic_technical_message(bot_env) -> None:
     delivery = await fetch_delivery(session_factory, query.id)
     assert delivery.status == "delivered"
     assert [message.role for message in await fetch_messages(session_factory)] == ["user"]
+
+
+async def test_create_bot_uses_optional_telegram_proxy() -> None:
+    token = "123456789:AAFakeTokenFakeTokenFakeTokenFakeToken"
+    proxy = "socks5://user:password@127.0.0.1:1080"
+    proxied = create_bot(
+        Settings(
+            _env_file=None,
+            telegram_bot_token=token,
+            telegram_proxy_url=proxy,
+        )
+    )
+    try:
+        assert isinstance(proxied.session, AiohttpSession)
+        assert proxied.session.proxy == proxy
+    finally:
+        await proxied.session.close()
+
+    direct = create_bot(
+        Settings(
+            _env_file=None,
+            telegram_bot_token=token,
+            telegram_proxy_url="",
+        )
+    )
+    try:
+        assert isinstance(direct.session, AiohttpSession)
+        assert direct.session.proxy is None
+    finally:
+        await direct.session.close()
 
 
 async def test_delivery_loop_claims_ready_deliveries(bot_env) -> None:

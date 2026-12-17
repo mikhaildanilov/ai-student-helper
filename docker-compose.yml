@@ -124,9 +124,12 @@ services:
       API_BASE_URL: http://api:8000
       BOT_API_TOKEN: ${BOT_API_TOKEN:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_PROXY_URL: ${TELEGRAM_PROXY_URL:-}
       BOT_DELIVERY_POLL_INTERVAL: ${BOT_DELIVERY_POLL_INTERVAL:-2}
       BOT_CLAIM_LIMIT: ${BOT_CLAIM_LIMIT:-10}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       api:
         condition: service_healthy

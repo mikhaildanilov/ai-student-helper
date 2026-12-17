@@ -654,7 +654,9 @@ ONNX_INTRA_OP_THREADS=4
 
 Фактическое значение `EMBEDDING_MAX_INPUT_TOKENS` сверяется с конфигурацией конкретного ONNX-экспорта Qwen. Переменные `GIGACHAT_*`, включая ключи и базовый URL, задаются только для `rag-worker`. Dagster не получает ключи GigaChat.
 
-Порты PostgreSQL, RabbitMQ, FastAPI, Dagster и Streamlit не публикуются в интернет. Streamlit, Grafana, Dagster webserver и management-интерфейс RabbitMQ доступны только localhost или внутренней сети/VPN. Секреты передаются через файл окружения вне репозитория: токен Telegram, ключи и базовый URL GigaChat для воркера, токены API, пароли БД и RabbitMQ. В образы и README секреты не записываются.
+Для сетей, где Telegram Bot API недоступен напрямую, бот поддерживает необязательный исходящий proxy, задаваемый переменной `TELEGRAM_PROXY_URL` в формате `socks5://user:password@host:port` или `http://user:password@host:port`. Переменная передаётся только сервису `bot` и применяется только к запросам Telegram Bot API; внутренние вызовы FastAPI через Docker-сеть идут напрямую, без proxy. Если переменная пуста, бот подключается к Telegram напрямую. Для локального proxy на том же хосте используется адрес `host.docker.internal`, доступный контейнеру `bot`.
+
+Порты PostgreSQL, RabbitMQ, FastAPI, Dagster и Streamlit не публикуются в интернет. Streamlit, Grafana, Dagster webserver и management-интерфейс RabbitMQ доступны только localhost или внутренней сети/VPN. Секреты передаются через файл окружения вне репозитория: токен Telegram, необязательный URL proxy для бота, ключи и базовый URL GigaChat для воркера, токены API, пароли БД и RabbitMQ. В образы и README секреты не записываются.
 
 Права БД:
 

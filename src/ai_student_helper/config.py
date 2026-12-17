@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     bot_api_token: str = ""
     operator_api_token: str = ""
     telegram_bot_token: str = ""
+    telegram_proxy_url: str = ""
     gigachat_credentials: str = ""
     gigachat_authorization_key: str = ""
     gigachat_client_id: str = ""
