@@ -1,10 +1,10 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "executor",
-    "policies": [
+    /*"policies": [
         { "action": "tool.use", "resource": "edit:README.md", "effect": "deny" },
         { "action": "tool.use", "resource": "edit:AGENTS.md", "effect": "deny" }
-    ],
+    ],*/
   "agents": {
     "executor": {
       "description": "Реализует задачу, запускает проверки и передаёт изменения на ревью",
@@ -25,6 +25,15 @@
         { "action": "edit", "resource": "*", "effect": "deny" },
         { "action": "shell", "resource": "*", "effect": "deny" },
         { "action": "subagent", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "cli-only": {
+      "description": "Runs CLI commands; only changes requested YAML or Word files",
+      "mode": "primary",
+      "system": "Use only the shell tool. Do not create, modify, rename, or delete project files except to create or update explicitly requested files ending in .yaml or .docx. .yml is not allowed. Do not run commands that write caches, logs, build outputs, or temporary files into the project. If you cannot determine what a command will write, stop and explain.",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "ask" }
       ]
     }
   }

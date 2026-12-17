@@ -15,8 +15,8 @@ from ai_student_helper.db.models import (
     Clause,
     ClauseChunk,
     CorpusDocument,
+    CorpusSnapshot,
     CorpusState,
-    CorpusVersion,
     Delivery,
     Outcome,
     QueryAttempt,
@@ -69,7 +69,7 @@ def _query_admin_payload(
             else _mask_identifier(query.telegram_user_id)
         ),
         "context_before_seq": query.context_before_seq,
-        "corpus_version_id": str(query.corpus_version_id),
+        "corpus_snapshot_id": str(query.corpus_snapshot_id),
         "rag_config_id": str(query.rag_config_id),
         "attempt_count": query.attempt_count,
         "max_attempts": query.max_attempts,
@@ -89,16 +89,16 @@ async def list_queries(
     mode: QueryMode | None = None,
     status: QueryStatus | None = None,
     outcome: Outcome | None = None,
-    corpus_version_id: uuid.UUID | None = None,
+    corpus_snapshot_id: uuid.UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     reveal_personal_data: bool = False,
 ) -> dict[str, Any]:
-    """Выбрать запросы с фильтрами по времени, режиму, статусу, исходу и сборке."""
+    """Выбрать запросы с фильтрами по времени, режиму, статусу, исходу и снимку."""
 
     statement = (
-        select(QueryModel, CorpusVersion, Answer, Delivery)
-        .join(CorpusVersion, QueryModel.corpus_version_id == CorpusVersion.id)
+        select(QueryModel, CorpusSnapshot, Answer, Delivery)
+        .join(CorpusSnapshot, QueryModel.corpus_snapshot_id == CorpusSnapshot.id)
         .outerjoin(Answer, Answer.query_id == QueryModel.id)
         .outerjoin(Delivery, Delivery.query_id == QueryModel.id)
     )
@@ -112,8 +112,8 @@ async def list_queries(
         statement = statement.where(QueryModel.status == status.value)
     if outcome is not None:
         statement = statement.where(Answer.outcome == outcome.value)
-    if corpus_version_id is not None:
-        statement = statement.where(QueryModel.corpus_version_id == corpus_version_id)
+    if corpus_snapshot_id is not None:
+        statement = statement.where(QueryModel.corpus_snapshot_id == corpus_snapshot_id)
     total = await session.scalar(
         select(func.count()).select_from(statement.order_by(None).subquery())
     )
@@ -134,7 +134,7 @@ async def list_queries(
             {
                 "outcome": answer.outcome if answer is not None else None,
                 "reason_code": answer.reason_code if answer is not None else None,
-                "corpus_version": corpus.version_label,
+                "corpus_snapshot": corpus.snapshot_label,
                 "delivery_status": delivery.status if delivery is not None else None,
                 "delivery_channel": delivery.channel if delivery is not None else None,
                 "delivery_attempt_count": (
@@ -167,13 +167,13 @@ async def get_query_trace(
     query = await session.get(QueryModel, query_id)
     if query is None:
         raise ApiError(404, "query_not_found", "Запрос не найден")
-    corpus = await session.get(CorpusVersion, query.corpus_version_id)
+    corpus = await session.get(CorpusSnapshot, query.corpus_snapshot_id)
     rag_config = await session.get(RagConfig, query.rag_config_id)
     query_payload = _query_admin_payload(
         query,
         reveal_personal_data=reveal_personal_data,
     )
-    query_payload["corpus_version"] = corpus.version_label if corpus is not None else None
+    query_payload["corpus_snapshot"] = corpus.snapshot_label if corpus is not None else None
     attempts = list(
         (
             await session.scalars(
@@ -253,9 +253,6 @@ async def get_query_trace(
                 "retrieval_run_id": str(run.id),
                 "query_attempt_id": str(run.query_attempt_id),
                 "search_text": run.search_text,
-                "original_search_text": run.original_search_text,
-                "rephrased": run.rephrased,
-                "search_token_count": run.search_token_count,
                 "strategy": run.strategy,
                 "chunk_top_k": run.chunk_top_k,
                 "top_k": run.top_k,
@@ -308,9 +305,7 @@ async def get_query_trace(
                     "quote": citation.quote,
                     "document_title": document.title,
                     "clause_ref": clause.clause_ref,
-                    "page_from": clause.page_from,
                     "official_url": document.official_url,
-                    "anchor_url": clause.anchor_url,
                 }
             )
         answer_payload = {
@@ -384,7 +379,7 @@ async def list_corpora(
 
     corpora = list(
         (
-            await session.scalars(select(CorpusVersion).order_by(CorpusVersion.created_at.desc()))
+            await session.scalars(select(CorpusSnapshot).order_by(CorpusSnapshot.created_at.desc()))
         ).all()
     )
     active_state = await session.scalar(
@@ -394,7 +389,7 @@ async def list_corpora(
         (
             await session.scalars(
                 select(CorpusDocument).order_by(
-                    CorpusDocument.corpus_version_id,
+                    CorpusDocument.corpus_snapshot_id,
                     CorpusDocument.document_key,
                 )
             )
@@ -402,7 +397,7 @@ async def list_corpora(
     )
     documents_by_corpus: dict[uuid.UUID, list[dict[str, Any]]] = {}
     for document in document_rows:
-        documents_by_corpus.setdefault(document.corpus_version_id, []).append(
+        documents_by_corpus.setdefault(document.corpus_snapshot_id, []).append(
             {
                 "id": str(document.id),
                 "document_key": document.document_key,
@@ -418,8 +413,8 @@ async def list_corpora(
         )
     items = [
         {
-            "corpus_version_id": str(corpus.id),
-            "version_label": corpus.version_label,
+            "corpus_snapshot_id": str(corpus.id),
+            "snapshot_label": corpus.snapshot_label,
             "status": corpus.status,
             "fingerprint": corpus.fingerprint,
             "embedding_model_id": corpus.embedding_model_id,
@@ -433,7 +428,7 @@ async def list_corpora(
             "created_at": corpus.created_at,
             "activated_at": corpus.activated_at,
             "is_active": (
-                active_state is not None and active_state.active_corpus_version_id == corpus.id
+                active_state is not None and active_state.active_corpus_snapshot_id == corpus.id
             ),
             "documents": documents_by_corpus.get(corpus.id, []),
         }
@@ -441,7 +436,7 @@ async def list_corpora(
     ]
     return {
         "corpora": items,
-        "active_corpus_version_id": (
-            str(active_state.active_corpus_version_id) if active_state is not None else None
+        "active_corpus_snapshot_id": (
+            str(active_state.active_corpus_snapshot_id) if active_state is not None else None
         ),
     }

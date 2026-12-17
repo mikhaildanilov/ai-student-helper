@@ -41,11 +41,8 @@ class ClauseData:
     clause_key: str
     clause_ref: str | None
     section_path: str | None
-    page_from: int | None
-    page_to: int | None
     ordinal: int
     text_exact: str
-    anchor_url: str | None
 
 
 @dataclass(frozen=True)
@@ -107,7 +104,7 @@ class ContextResult:
 async def search_chunks(
     session: AsyncSession,
     *,
-    corpus_version_id: uuid.UUID,
+    corpus_snapshot_id: uuid.UUID,
     chunker_version: str,
     embedding_vector: list[float],
     embedding_model_id: str,
@@ -129,7 +126,7 @@ async def search_chunks(
             ),
         )
         .where(
-            CorpusDocument.corpus_version_id == corpus_version_id,
+            CorpusDocument.corpus_snapshot_id == corpus_snapshot_id,
             ClauseChunk.chunker_version == chunker_version,
         )
         .order_by(distance, ClauseChunk.id)
@@ -156,11 +153,8 @@ async def search_chunks(
                     clause_key=clause.clause_key,
                     clause_ref=clause.clause_ref,
                     section_path=clause.section_path,
-                    page_from=clause.page_from,
-                    page_to=clause.page_to,
                     ordinal=clause.ordinal,
                     text_exact=clause.text_exact,
-                    anchor_url=clause.anchor_url,
                 ),
                 rank=rank,
                 distance=float(value),
@@ -211,8 +205,8 @@ def all_clause_ranks(retrieved: list[RetrievedChunk], top_k: int) -> dict[uuid.U
     return {clause_id: index + 1 for index, clause_id in enumerate(ordered)}
 
 
-def _merge_intervals(chunks: list[RetrievedChunk]) -> list[tuple[int, int]]:
-    intervals = sorted((item.chunk.char_start, item.chunk.char_end) for item in chunks)
+def _merge_intervals(chunks: list[ChunkData]) -> list[tuple[int, int]]:
+    intervals = sorted((item.char_start, item.char_end) for item in chunks)
     merged: list[tuple[int, int]] = []
     for start, end in intervals:
         if merged and start <= merged[-1][1]:
@@ -222,19 +216,19 @@ def _merge_intervals(chunks: list[RetrievedChunk]) -> list[tuple[int, int]]:
     return merged
 
 
-def _fragment_text(text_exact: str, chunks: list[RetrievedChunk]) -> str:
+def _fragment_text(text_exact: str, chunks: list[ChunkData]) -> str:
     return "\n".join(text_exact[start:end] for start, end in _merge_intervals(chunks))
 
 
-def _chunk_refs(chunks: list[RetrievedChunk]) -> tuple[ContextChunkRef, ...]:
+def _chunk_refs(chunks: list[ChunkData]) -> tuple[ContextChunkRef, ...]:
     return tuple(
         ContextChunkRef(
-            chunk_id=item.chunk.id,
-            chunk_index=item.chunk.chunk_index,
-            char_start=item.chunk.char_start,
-            char_end=item.chunk.char_end,
+            chunk_id=item.id,
+            chunk_index=item.chunk_index,
+            char_start=item.char_start,
+            char_end=item.char_end,
         )
-        for item in sorted(chunks, key=lambda item: item.chunk.chunk_index)
+        for item in sorted(chunks, key=lambda item: item.chunk_index)
     )
 
 
@@ -260,8 +254,17 @@ def _prompt_text(
 
 
 def _reference_pattern(clause_ref: str) -> re.Pattern[str]:
+    normalized = clause_ref.strip()
+    number = re.sub(
+        r"^(?:пункт[а-яё]*|п\.|п)\s+",
+        "",
+        normalized,
+        flags=re.IGNORECASE,
+    ).strip()
+    core = number or normalized
+    prefix = r"(?:(?:пункт[а-яё]*|п\.|п)\s*)?"
     return re.compile(
-        rf"(?<![\w.]){re.escape(clause_ref)}(?![\w]|\.\d)",
+        rf"(?<![\w.]){prefix}{re.escape(core)}(?![\w]|\.\d)",
         flags=re.IGNORECASE,
     )
 
@@ -278,6 +281,7 @@ async def build_context(
     retrieved: list[RetrievedChunk],
     clause_candidates: list[ClauseCandidate],
     reference_clauses: list[ClauseData],
+    all_clause_chunks: Mapping[uuid.UUID, tuple[ChunkData, ...]] | None = None,
     context_budget_tokens: int,
     top_k: int,
     max_reference_expansions: int,
@@ -300,13 +304,22 @@ async def build_context(
     included_clauses: set[uuid.UUID] = set()
     remaining = context_budget_tokens
 
+    def available_chunks(candidate: ClauseCandidate) -> list[ChunkData]:
+        chunks_by_id = {
+            chunk.id: chunk for chunk in (all_clause_chunks or {}).get(candidate.clause.id, ())
+        }
+        for item in candidate.chunks:
+            chunks_by_id.setdefault(item.chunk.id, item.chunk)
+        return sorted(chunks_by_id.values(), key=lambda chunk: chunk.chunk_index)
+
     for candidate in clause_candidates:
         clause = candidate.clause
         clause_chunks = sorted(
             candidate.chunks,
             key=lambda item: item.chunk.chunk_index,
         )
-        best_chunk = candidate.best
+        chunks_for_context = available_chunks(candidate)
+        best_chunk = candidate.best.chunk
         label = f"C{len(elements) + 1}"
         full_prompt = _prompt_text(
             label,
@@ -317,7 +330,7 @@ async def build_context(
         )
         full_tokens = await count(full_prompt)
         if full_tokens <= remaining:
-            refs = tuple(_chunk_refs(clause_chunks))
+            refs = _chunk_refs(chunks_for_context)
             elements.append(
                 ContextElement(
                     label=label,
@@ -338,25 +351,25 @@ async def build_context(
             remaining -= full_tokens
             continue
 
-        ordered_chunks = [best_chunk] + sorted(
-            [item for item in clause_chunks if item.chunk.id != best_chunk.chunk.id],
-            key=lambda item: (
-                abs(item.chunk.chunk_index - best_chunk.chunk.chunk_index),
-                item.chunk.chunk_index,
+        ordered_chunks = sorted(
+            chunks_for_context,
+            key=lambda chunk: (
+                abs(chunk.chunk_index - best_chunk.chunk_index),
+                chunk.chunk_index,
             ),
         )
-        selected: list[RetrievedChunk] = []
+        selected: list[ChunkData] = []
         selected_tokens = 0
         selected_prompt = ""
         for item in ordered_chunks:
             tentative = sorted(
                 [*selected, item],
-                key=lambda value: value.chunk.chunk_index,
+                key=lambda value: value.chunk_index,
             )
             fragment = _fragment_text(clause.text_exact, tentative)
             chunk_range = (
-                min(value.chunk.chunk_index for value in tentative),
-                max(value.chunk.chunk_index for value in tentative),
+                min(value.chunk_index for value in tentative),
+                max(value.chunk_index for value in tentative),
             )
             prompt = _prompt_text(
                 label,
@@ -375,8 +388,8 @@ async def build_context(
         if selected:
             fragment = _fragment_text(clause.text_exact, selected)
             chunk_range = (
-                min(value.chunk.chunk_index for value in selected),
-                max(value.chunk.chunk_index for value in selected),
+                min(value.chunk_index for value in selected),
+                max(value.chunk_index for value in selected),
             )
             elements.append(
                 ContextElement(
@@ -393,9 +406,10 @@ async def build_context(
                 )
             )
             included_clauses.add(clause.id)
-            selected_ids = {value.chunk.id for value in selected}
+            selected_ids = {value.id for value in selected}
             for item in selected:
-                state[item.chunk.id]["included"] = True
+                if item.id in state:
+                    state[item.id]["included"] = True
             for item in clause_chunks:
                 if item.chunk.id not in selected_ids:
                     state[item.chunk.id]["reject_reason"] = "CONTEXT_BUDGET"
@@ -448,7 +462,9 @@ async def build_context(
                 tokens = await count(prompt)
                 if tokens > remaining:
                     continue
-                ref_chunks = [item for item in retrieved if item.clause.id == ref_clause.id]
+                ref_chunks = [item.chunk for item in retrieved if item.clause.id == ref_clause.id]
+                if all_clause_chunks is not None and ref_clause.id in all_clause_chunks:
+                    ref_chunks = list(all_clause_chunks[ref_clause.id])
                 elements.append(
                     ContextElement(
                         label=label,
@@ -465,7 +481,8 @@ async def build_context(
                 )
                 included_clauses.add(ref_clause.id)
                 for item in ref_chunks:
-                    state[item.chunk.id]["included"] = True
+                    if item.id in state:
+                        state[item.id]["included"] = True
                 expansions += 1
                 remaining -= tokens
 

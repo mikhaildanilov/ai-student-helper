@@ -23,8 +23,8 @@ from ai_student_helper.db.models import (
     ClauseChunk,
     ClauseEmbedding,
     CorpusDocument,
+    CorpusSnapshot,
     CorpusState,
-    CorpusVersion,
     RagConfig,
     RagState,
 )
@@ -67,7 +67,7 @@ class PublicationError(Exception):
 
 @dataclass(frozen=True)
 class CorpusBuildResult:
-    corpus_version_id: uuid.UUID | None
+    corpus_snapshot_id: uuid.UUID | None
     status: str
     published: bool
     no_changes: bool
@@ -109,7 +109,6 @@ def _fingerprint(
                 "issuer": entry.issuer,
                 "source_location": entry.source_location,
                 "official_url": entry.official_url,
-                "parser_key": entry.parser_key,
                 "content_hash": content_hashes.get(entry.document_key, ""),
             }
             for entry in sorted(entries, key=lambda item: item.document_key)
@@ -171,15 +170,15 @@ def _report_payload(
     }
 
 
-async def _next_version_label(
+async def _next_snapshot_label(
     session: AsyncSession,
     now: datetime,
 ) -> str:
     prefix = f"corpus-{now.date().isoformat()}."
     labels = (
         await session.scalars(
-            select(CorpusVersion.version_label).where(
-                CorpusVersion.version_label.like(f"{prefix}%")
+            select(CorpusSnapshot.snapshot_label).where(
+                CorpusSnapshot.snapshot_label.like(f"{prefix}%")
             )
         )
     ).all()
@@ -208,12 +207,12 @@ async def _create_failed_snapshot(
     now = datetime.now(UTC)
     async with session_factory() as session:
         async with session.begin():
-            label = await _next_version_label(session, now)
-            corpus_version_id = uuid.uuid4()
+            label = await _next_snapshot_label(session, now)
+            corpus_snapshot_id = uuid.uuid4()
             session.add(
-                CorpusVersion(
-                    id=corpus_version_id,
-                    version_label=label,
+                CorpusSnapshot(
+                    id=corpus_snapshot_id,
+                    snapshot_label=label,
                     status="failed",
                     fingerprint=fingerprint,
                     embedding_model_id=model_id,
@@ -230,7 +229,7 @@ async def _create_failed_snapshot(
             )
     record_corpus_validation_failure()
     return CorpusBuildResult(
-        corpus_version_id=corpus_version_id,
+        corpus_snapshot_id=corpus_snapshot_id,
         status="failed",
         published=False,
         no_changes=False,
@@ -349,7 +348,7 @@ async def _prepare_documents(
             documents.append(
                 CorpusDocument(
                     id=document_id,
-                    corpus_version_id=uuid.UUID(int=0),
+                    corpus_snapshot_id=uuid.UUID(int=0),
                     document_key=entry.document_key,
                     title=entry.title,
                     document_type=entry.document_type,
@@ -368,7 +367,7 @@ async def _prepare_documents(
         documents.append(
             CorpusDocument(
                 id=document_id,
-                corpus_version_id=uuid.UUID(int=0),
+                corpus_snapshot_id=uuid.UUID(int=0),
                 document_key=entry.document_key,
                 title=entry.title,
                 document_type=entry.document_type,
@@ -390,12 +389,8 @@ async def _prepare_documents(
                     clause_key=parsed_clause.clause_key,
                     clause_ref=parsed_clause.clause_ref,
                     section_path=parsed_clause.section_path,
-                    page_from=None,
-                    page_to=None,
                     ordinal=parsed_clause.ordinal,
                     text_exact=parsed_clause.text_exact,
-                    text_for_search=parsed_clause.text_for_search,
-                    anchor_url=None,
                 )
             )
             try:
@@ -459,14 +454,14 @@ async def _prepare_documents(
 
 async def _persist_documents(
     session_factory: async_sessionmaker[AsyncSession],
-    corpus_version_id: uuid.UUID,
+    corpus_snapshot_id: uuid.UUID,
     documents: list[CorpusDocument],
     clauses: list[Clause],
     chunks: list[ClauseChunk],
     embeddings: list[ClauseEmbedding],
 ) -> None:
     for document in documents:
-        document.corpus_version_id = corpus_version_id
+        document.corpus_snapshot_id = corpus_snapshot_id
     async with session_factory() as session:
         async with session.begin():
             for document in documents:
@@ -485,14 +480,14 @@ async def _persist_documents(
 
 async def _mark_snapshot_failed(
     session_factory: async_sessionmaker[AsyncSession],
-    corpus_version_id: uuid.UUID,
+    corpus_snapshot_id: uuid.UUID,
     report: dict[str, Any],
 ) -> None:
     async with session_factory() as session:
         async with session.begin():
             corpus = await session.get(
-                CorpusVersion,
-                corpus_version_id,
+                CorpusSnapshot,
+                corpus_snapshot_id,
                 with_for_update=True,
             )
             if corpus is not None:
@@ -502,7 +497,7 @@ async def _mark_snapshot_failed(
 
 async def publish_corpus(
     session_factory: async_sessionmaker[AsyncSession],
-    corpus_version_id: uuid.UUID,
+    corpus_snapshot_id: uuid.UUID,
 ) -> None:
     """Атомарно опубликовать валидный снимок и перевести предыдущий в архив."""
 
@@ -513,7 +508,9 @@ async def publish_corpus(
                 select(CorpusState).where(CorpusState.scope == "production").with_for_update()
             )
             corpus = await session.scalar(
-                select(CorpusVersion).where(CorpusVersion.id == corpus_version_id).with_for_update()
+                select(CorpusSnapshot)
+                .where(CorpusSnapshot.id == corpus_snapshot_id)
+                .with_for_update()
             )
             if corpus is None:
                 raise PublicationError("CORPUS_NOT_FOUND", "Снимок не найден")
@@ -538,20 +535,20 @@ async def publish_corpus(
                 session.add(
                     CorpusState(
                         scope="production",
-                        active_corpus_version_id=corpus.id,
+                        active_corpus_snapshot_id=corpus.id,
                         updated_at=now,
                     )
                 )
             else:
-                if state.active_corpus_version_id != corpus.id:
+                if state.active_corpus_snapshot_id != corpus.id:
                     previous = await session.get(
-                        CorpusVersion,
-                        state.active_corpus_version_id,
+                        CorpusSnapshot,
+                        state.active_corpus_snapshot_id,
                         with_for_update=True,
                     )
                     if previous is not None:
                         previous.status = "archived"
-                state.active_corpus_version_id = corpus.id
+                state.active_corpus_snapshot_id = corpus.id
                 state.updated_at = now
             corpus.status = "active"
             corpus.activated_at = now
@@ -618,14 +615,14 @@ async def _build_locked(
 
     async with session_factory() as session:
         active = await session.scalar(
-            select(CorpusVersion)
-            .join(CorpusState, CorpusState.active_corpus_version_id == CorpusVersion.id)
+            select(CorpusSnapshot)
+            .join(CorpusState, CorpusState.active_corpus_snapshot_id == CorpusSnapshot.id)
             .where(CorpusState.scope == "production")
         )
     if active is not None and active.fingerprint == fingerprint:
         mark_corpus_success()
         return CorpusBuildResult(
-            corpus_version_id=active.id,
+            corpus_snapshot_id=active.id,
             status="unchanged",
             published=False,
             no_changes=True,
@@ -634,12 +631,12 @@ async def _build_locked(
     now = datetime.now(UTC)
     async with session_factory() as session:
         async with session.begin():
-            label = await _next_version_label(session, now)
-            corpus_version_id = uuid.uuid4()
+            label = await _next_snapshot_label(session, now)
+            corpus_snapshot_id = uuid.uuid4()
             session.add(
-                CorpusVersion(
-                    id=corpus_version_id,
-                    version_label=label,
+                CorpusSnapshot(
+                    id=corpus_snapshot_id,
+                    snapshot_label=label,
                     status="building",
                     fingerprint=fingerprint,
                     embedding_model_id=model_id,
@@ -665,7 +662,7 @@ async def _build_locked(
         )
         await _persist_documents(
             session_factory,
-            corpus_version_id,
+            corpus_snapshot_id,
             documents,
             clauses,
             chunks,
@@ -673,7 +670,7 @@ async def _build_locked(
         )
         outcome: ValidationOutcome = await validate_corpus_snapshot(
             session_factory,
-            corpus_version_id,
+            corpus_snapshot_id,
             embedding_model=embedding_model,
             expected_model_id=model_id,
             expected_artifact_sha256=artifact_sha256,
@@ -692,10 +689,10 @@ async def _build_locked(
             ),
         ]
         report = _report_payload(errors, warnings)
-        await _mark_snapshot_failed(session_factory, corpus_version_id, report)
+        await _mark_snapshot_failed(session_factory, corpus_snapshot_id, report)
         record_corpus_validation_failure()
         return CorpusBuildResult(
-            corpus_version_id=corpus_version_id,
+            corpus_snapshot_id=corpus_snapshot_id,
             status="failed",
             published=False,
             no_changes=False,
@@ -704,7 +701,7 @@ async def _build_locked(
     if outcome.status == "failed":
         record_corpus_validation_failure()
         return CorpusBuildResult(
-            corpus_version_id=corpus_version_id,
+            corpus_snapshot_id=corpus_snapshot_id,
             status="failed",
             published=False,
             no_changes=False,
@@ -713,7 +710,7 @@ async def _build_locked(
     published = False
     if auto_publish:
         try:
-            await publish_corpus(session_factory, corpus_version_id)
+            await publish_corpus(session_factory, corpus_snapshot_id)
         except PublicationError as exc:
             errors = [
                 *outcome.errors,
@@ -723,10 +720,10 @@ async def _build_locked(
                 **outcome.report,
                 "errors": [{"code": item.code, "message": item.message} for item in errors],
             }
-            await _mark_snapshot_failed(session_factory, corpus_version_id, report)
+            await _mark_snapshot_failed(session_factory, corpus_snapshot_id, report)
             record_corpus_validation_failure()
             return CorpusBuildResult(
-                corpus_version_id=corpus_version_id,
+                corpus_snapshot_id=corpus_snapshot_id,
                 status="failed",
                 published=False,
                 no_changes=False,
@@ -735,7 +732,7 @@ async def _build_locked(
         published = True
         mark_corpus_success()
     return CorpusBuildResult(
-        corpus_version_id=corpus_version_id,
+        corpus_snapshot_id=corpus_snapshot_id,
         status="active" if published else "building",
         published=published,
         no_changes=False,

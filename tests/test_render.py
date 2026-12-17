@@ -11,7 +11,7 @@ from ai_student_helper.bot.render import (
 )
 
 
-def test_render_answer_escapes_html_and_uses_anchor_url() -> None:
+def test_render_answer_escapes_html_and_uses_official_url() -> None:
     result = {
         "text": "Нужна справка <обязательно> & срочно",
         "citations": [
@@ -20,7 +20,6 @@ def test_render_answer_escapes_html_and_uses_anchor_url() -> None:
                 "claim_position": 0,
                 "document_title": "Правила <перевода> & приёма",
                 "clause_ref": "п. 4.3",
-                "page_from": None,
                 "quote": "Цитата",
                 "official_url": "https://example.edu/document?x=1&y=2",
                 "anchor_url": "https://example.edu/document#p-4?x=1&y=2",
@@ -30,7 +29,6 @@ def test_render_answer_escapes_html_and_uses_anchor_url() -> None:
                 "claim_position": 1,
                 "document_title": "Второй документ",
                 "clause_ref": None,
-                "page_from": 7,
                 "quote": "Цитата",
                 "official_url": "https://example.edu/second",
                 "anchor_url": None,
@@ -44,10 +42,12 @@ def test_render_answer_escapes_html_and_uses_anchor_url() -> None:
     assert "Нужна справка &lt;обязательно&gt; &amp; срочно" in rendered
     assert "<b>Источники</b>" in rendered
     assert (
-        '1. <a href="https://example.edu/document#p-4?x=1&amp;y=2">'
+        '1. <a href="https://example.edu/document?x=1&amp;y=2">'
         "Правила &lt;перевода&gt; &amp; приёма, п. 4.3</a>"
     ) in rendered
-    assert ('2. <a href="https://example.edu/second">Второй документ, стр. 7</a>') in rendered
+    assert ('2. <a href="https://example.edu/second">Второй документ</a>') in rendered
+    assert "anchor_url" not in rendered
+    assert "#p-4" not in rendered
     assert "<обязательно>" not in rendered
 
 
@@ -65,7 +65,6 @@ def test_render_answer_rejects_invalid_source_url() -> None:
             {
                 "document_title": "Документ",
                 "official_url": "javascript:alert(1)",
-                "anchor_url": None,
             }
         ],
     }

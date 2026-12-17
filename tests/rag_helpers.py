@@ -13,7 +13,7 @@ from ai_student_helper.db.models import (
     ClauseChunk,
     ClauseEmbedding,
     CorpusDocument,
-    CorpusVersion,
+    CorpusSnapshot,
     RagConfig,
     RagState,
     RetrievalRun,
@@ -47,8 +47,6 @@ class ClauseSpec:
     text: str
     clause_ref: str | None = None
     section_path: str | None = "Раздел 1"
-    anchor_url: str | None = None
-    page_from: int | None = None
     chunks: list[ChunkSpec] = field(default_factory=list)
 
 
@@ -201,7 +199,7 @@ async def set_rag_config(
 async def add_document(
     session_factory: async_sessionmaker,
     *,
-    corpus_version_id: uuid.UUID,
+    corpus_snapshot_id: uuid.UUID,
     spec: DocumentSpec | None = None,
     clauses: list[ClauseSpec] | None = None,
     **kwargs: Any,
@@ -214,7 +212,7 @@ async def add_document(
             document_key = f"doc-{uuid.uuid4().hex}"
             document = CorpusDocument(
                 id=uuid.uuid4(),
-                corpus_version_id=corpus_version_id,
+                corpus_snapshot_id=corpus_snapshot_id,
                 document_key=document_key,
                 title=spec.title,
                 document_type="regulation",
@@ -235,12 +233,8 @@ async def add_document(
                     clause_key=f"clause-{ordinal}-{uuid.uuid4().hex[:8]}",
                     clause_ref=clause_spec.clause_ref,
                     section_path=clause_spec.section_path,
-                    page_from=clause_spec.page_from,
-                    page_to=None,
                     ordinal=ordinal,
                     text_exact=clause_spec.text,
-                    text_for_search=clause_spec.text.lower(),
-                    anchor_url=clause_spec.anchor_url,
                 )
                 session.add(clause)
                 await session.flush()
@@ -363,20 +357,20 @@ async def create_ready_inline_query(
     return query_id
 
 
-async def ensure_corpus_version(
+async def ensure_corpus_snapshot(
     session_factory: async_sessionmaker,
     *,
-    version_label: str = "corpus-rag",
+    snapshot_label: str = "corpus-rag",
 ) -> uuid.UUID:
     from ai_student_helper.db.models import CorpusState
 
     async with session_factory() as session:
         async with session.begin():
-            corpus = CorpusVersion(
+            corpus = CorpusSnapshot(
                 id=uuid.uuid4(),
-                version_label=version_label,
+                snapshot_label=snapshot_label,
                 status="active",
-                fingerprint=f"fingerprint-{version_label}",
+                fingerprint=f"fingerprint-{snapshot_label}",
                 embedding_model_id=DEFAULT_EMBEDDING_MODEL,
                 embedding_artifact_sha256=DEFAULT_EMBEDDING_SHA,
                 chunker_version="v1",
@@ -392,12 +386,12 @@ async def ensure_corpus_version(
                 session.add(
                     CorpusState(
                         scope="production",
-                        active_corpus_version_id=corpus.id,
+                        active_corpus_snapshot_id=corpus.id,
                         updated_at=datetime.now(UTC),
                     )
                 )
             else:
-                state.active_corpus_version_id = corpus.id
+                state.active_corpus_snapshot_id = corpus.id
                 state.updated_at = datetime.now(UTC)
             await session.flush()
             return corpus.id

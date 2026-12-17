@@ -267,6 +267,91 @@ async def test_claim_expired_exhausted_delivery_becomes_failed(
     assert delivery.last_error_code == "LEASE_EXPIRED"
 
 
+async def test_delivery_retry_chain_stops_at_max_attempts(
+    client,
+    session_factory,
+    corpus_id,
+) -> None:
+    query_id = await create_ready_private_query(client)
+    await mark_query_completed(session_factory, query_id)
+
+    for attempt in range(5):
+        claim = await client.post(
+            "/v1/deliveries/claim",
+            json={"limit": 10},
+            headers=BOT_HEADERS,
+        )
+        assert claim.status_code == 200
+        deliveries = claim.json()["deliveries"]
+        assert len(deliveries) == 1
+        item = deliveries[0]
+        report = await client.post(
+            f"/v1/deliveries/{item['delivery_id']}/report",
+            json={
+                "lease_token": item["lease_token"],
+                "status": "retry",
+                "error_code": "TELEGRAM_UNAVAILABLE",
+            },
+            headers=BOT_HEADERS,
+        )
+        assert report.status_code == 200
+        expected_status = "ready" if attempt < 4 else "failed"
+        assert report.json() == {"status": expected_status}
+        async with session_factory() as session:
+            async with session.begin():
+                delivery = await session.scalar(
+                    select(Delivery).where(Delivery.query_id == query_id)
+                )
+                assert delivery is not None
+                assert delivery.attempt_count == attempt + 1
+                if attempt < 4:
+                    delivery.next_attempt_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    exhausted_claim = await client.post(
+        "/v1/deliveries/claim",
+        json={"limit": 10},
+        headers=BOT_HEADERS,
+    )
+    assert exhausted_claim.status_code == 200
+    assert exhausted_claim.json() == {"deliveries": []}
+    delivery = await get_delivery(session_factory, query_id)
+    assert delivery is not None
+    assert delivery.status == "failed"
+    assert delivery.last_error_code == "MAX_ATTEMPTS_EXCEEDED"
+    assert delivery.attempt_count == 5
+
+
+async def test_ready_exhausted_delivery_is_failed_without_claim(
+    client,
+    session_factory,
+    corpus_id,
+) -> None:
+    query_id = await create_ready_private_query(client)
+    await mark_query_completed(session_factory, query_id)
+    async with session_factory() as session:
+        async with session.begin():
+            delivery = await session.scalar(
+                select(Delivery).where(Delivery.query_id == query_id)
+            )
+            assert delivery is not None
+            delivery.status = "ready"
+            delivery.attempt_count = delivery.max_attempts
+            delivery.next_attempt_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    response = await client.post(
+        "/v1/deliveries/claim",
+        json={"limit": 10},
+        headers=BOT_HEADERS,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"deliveries": []}
+    delivery = await get_delivery(session_factory, query_id)
+    assert delivery is not None
+    assert delivery.status == "failed"
+    assert delivery.last_error_code == "MAX_ATTEMPTS_EXCEEDED"
+
+
 async def test_report_delivered_saves_assistant_message_once(
     client,
     session_factory,

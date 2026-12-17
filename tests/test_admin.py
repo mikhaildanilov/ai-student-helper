@@ -9,7 +9,7 @@ from ai_student_helper.admin.streamlit_app import AdminApiClient, AdminApiClient
 from ai_student_helper.config import Settings
 from ai_student_helper.db.models import (
     CorpusDocument,
-    CorpusVersion,
+    CorpusSnapshot,
 )
 from ai_student_helper.rag.pipeline import RagPipelineImpl
 from ai_student_helper.worker.app import WorkerService
@@ -25,7 +25,7 @@ from tests.rag_helpers import (
     add_document,
     answer_json,
     create_ready_private_query,
-    ensure_corpus_version,
+    ensure_corpus_snapshot,
     interpretation_json,
 )
 
@@ -36,7 +36,7 @@ CHAT_ID = 123456789
 async def run_completed_query(client, session_factory, corpus_id) -> uuid.UUID:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[
             ClauseSpec(
                 text="Пересдачу можно перенести при наличии справки.",
@@ -97,7 +97,7 @@ async def run_completed_query(client, session_factory, corpus_id) -> uuid.UUID:
 
 @pytest.fixture
 async def seeded_corpus(session_factory):
-    return await ensure_corpus_version(session_factory)
+    return await ensure_corpus_snapshot(session_factory)
 
 
 async def test_admin_auth_and_not_found(client, seeded_corpus) -> None:
@@ -174,7 +174,7 @@ async def test_admin_query_list_filters_and_masking(
 
     by_corpus = await client.get(
         "/v1/admin/queries",
-        params={"corpus_version_id": str(seeded_corpus)},
+        params={"corpus_snapshot_id": str(seeded_corpus)},
         headers=OPERATOR_HEADERS,
     )
     assert by_corpus.json()["total"] == 2
@@ -221,7 +221,7 @@ async def test_admin_query_trace_contains_search_answer_and_delivery(
     assert trace["query"]["query_id"] == str(query_id)
     assert trace["query"]["original_text"] is None
     assert trace["query"]["original_text_hidden"] is True
-    assert trace["query"]["corpus_version"] == "corpus-rag"
+    assert trace["query"]["corpus_snapshot"] == "corpus-rag"
     assert trace["query"]["context_before_seq"] == 1
     assert trace["rag_config"]["generation_model_id"] == "GigaChat-2"
     assert len(trace["attempts"]) == 1
@@ -253,7 +253,12 @@ async def test_admin_query_trace_contains_search_answer_and_delivery(
     assert citation["clause_ref"] == "п. 4.3"
     assert citation["document_title"] == "Правила перевода"
     assert citation["official_url"] == "https://example.edu/document"
-    assert citation["anchor_url"] is None
+    assert "page_from" not in citation
+    assert "page_to" not in citation
+    assert "anchor_url" not in citation
+    assert "rephrased" not in run
+    assert "original_search_text" not in run
+    assert "search_token_count" not in run
     delivery = trace["delivery"]
     assert delivery["status"] == "delivered"
     assert delivery["channel"] == "telegram_private"
@@ -305,7 +310,7 @@ async def test_admin_corpora_lists_reports_and_active(
             session.add(
                 CorpusDocument(
                     id=document_id,
-                    corpus_version_id=seeded_corpus,
+                    corpus_snapshot_id=seeded_corpus,
                     document_key="doc",
                     title="Документ",
                     document_type="regulation",
@@ -319,9 +324,9 @@ async def test_admin_corpora_lists_reports_and_active(
                 )
             )
             session.add(
-                CorpusVersion(
+                CorpusSnapshot(
                     id=uuid.uuid4(),
-                    version_label="corpus-failed",
+                    snapshot_label="corpus-failed",
                     status="failed",
                     fingerprint="failed-fingerprint",
                     embedding_model_id="Qwen/Qwen3-Embedding-0.6B-int8-onnx",
@@ -342,8 +347,8 @@ async def test_admin_corpora_lists_reports_and_active(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["active_corpus_version_id"] == str(seeded_corpus)
-    by_label = {item["version_label"]: item for item in body["corpora"]}
+    assert body["active_corpus_snapshot_id"] == str(seeded_corpus)
+    by_label = {item["snapshot_label"]: item for item in body["corpora"]}
     active = by_label["corpus-rag"]
     assert active["is_active"] is True
     assert active["fingerprint"] == "fingerprint-corpus-rag"

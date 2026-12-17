@@ -16,8 +16,9 @@ from ai_student_helper.db.models import (
     ClauseChunk,
     ClauseEmbedding,
     CorpusDocument,
-    CorpusVersion,
+    CorpusSnapshot,
 )
+from ai_student_helper.rag.chunking import normalize_text
 from ai_student_helper.rag.client import ModelPermanentError, ModelTransientError
 from ai_student_helper.rag.embeddings import EMBEDDING_DIMENSION, EmbeddingModel
 from ai_student_helper.rag.retrieval import group_candidates, search_chunks
@@ -111,7 +112,7 @@ def _load_cases(path: Path) -> tuple[list[dict[str, Any]] | None, ValidationIssu
 
 async def validate_corpus_snapshot(
     session_factory: async_sessionmaker[AsyncSession],
-    corpus_version_id: uuid.UUID,
+    corpus_snapshot_id: uuid.UUID,
     *,
     embedding_model: EmbeddingModel,
     expected_model_id: str,
@@ -128,9 +129,9 @@ async def validate_corpus_snapshot(
     case_results: list[dict[str, Any]] = []
 
     async with session_factory() as session:
-        corpus = await session.get(CorpusVersion, corpus_version_id)
+        corpus = await session.get(CorpusSnapshot, corpus_snapshot_id)
         if corpus is None:
-            raise ValueError("corpus version not found")
+            raise ValueError("corpus snapshot not found")
         if corpus.embedding_model_id != expected_model_id:
             errors.append(
                 _issue("EMBEDDING_MODEL_MISMATCH", "embedding_model_id снимка не совпадает")
@@ -150,7 +151,7 @@ async def validate_corpus_snapshot(
             (
                 await session.scalars(
                     select(CorpusDocument)
-                    .where(CorpusDocument.corpus_version_id == corpus_version_id)
+                    .where(CorpusDocument.corpus_snapshot_id == corpus_snapshot_id)
                     .order_by(CorpusDocument.document_key)
                 )
             ).all()
@@ -204,13 +205,13 @@ async def validate_corpus_snapshot(
                 JOIN clause_chunks cc ON cc.id = ce.chunk_id
                 JOIN clauses c ON c.id = cc.clause_id
                 JOIN corpus_documents cd ON cd.id = c.corpus_document_id
-                WHERE cd.corpus_version_id = :corpus_id
+                WHERE cd.corpus_snapshot_id = :corpus_id
                   AND ce.embedding_model_id = :model_id
                   AND vector_dims(ce.embedding) <> :dimension
                 """
             ),
             {
-                "corpus_id": corpus_version_id,
+                "corpus_id": corpus_snapshot_id,
                 "model_id": corpus.embedding_model_id,
                 "dimension": EMBEDDING_DIMENSION,
             },
@@ -223,13 +224,13 @@ async def validate_corpus_snapshot(
                 JOIN clause_chunks cc ON cc.id = ce.chunk_id
                 JOIN clauses c ON c.id = cc.clause_id
                 JOIN corpus_documents cd ON cd.id = c.corpus_document_id
-                WHERE cd.corpus_version_id = :corpus_id
+                WHERE cd.corpus_snapshot_id = :corpus_id
                   AND cc.chunker_version = :chunker_version
                   AND ce.embedding_model_id <> :model_id
                 """
             ),
             {
-                "corpus_id": corpus_version_id,
+                "corpus_id": corpus_snapshot_id,
                 "chunker_version": corpus.chunker_version,
                 "model_id": corpus.embedding_model_id,
             },
@@ -318,8 +319,6 @@ async def validate_corpus_snapshot(
                 errors.append(_issue("EMPTY_CLAUSE_TEXT", f"Пустой text_exact у {clause.id}"))
             if clause.clause_ref is None:
                 warnings.append(f"UNRESOLVED_CLAUSE_REF:{clause.id}")
-            if clause.anchor_url is not None and not _is_valid_http_url(clause.anchor_url):
-                errors.append(_issue("INVALID_URL", f"Некорректный anchor_url у {clause.id}"))
             if clause.clause_key in seen_clause_keys:
                 errors.append(
                     _issue("DUPLICATE_CLAUSE_KEY", f"Дубль clause_key {clause.clause_key}")
@@ -389,7 +388,7 @@ async def validate_corpus_snapshot(
                 "document_key": case["document_key"],
             }
             try:
-                vectors = await embedding_model.embed([case["question"]])
+                vectors = await embedding_model.embed([normalize_text(case["question"])])
             except (ModelPermanentError, ModelTransientError) as exc:
                 errors.append(
                     _issue(
@@ -416,7 +415,7 @@ async def validate_corpus_snapshot(
                         CorpusDocument,
                         Clause.corpus_document_id == CorpusDocument.id,
                     )
-                    .where(CorpusDocument.corpus_version_id == corpus_version_id)
+                    .where(CorpusDocument.corpus_snapshot_id == corpus_snapshot_id)
                 )
                 if case["document_key"] is not None:
                     target_query = target_query.where(
@@ -448,7 +447,7 @@ async def validate_corpus_snapshot(
                     continue
                 retrieved = await search_chunks(
                     session,
-                    corpus_version_id=corpus_version_id,
+                    corpus_snapshot_id=corpus_snapshot_id,
                     chunker_version=corpus_chunker_version,
                     embedding_vector=vectors[0],
                     embedding_model_id=expected_model_id,
@@ -484,9 +483,9 @@ async def validate_corpus_snapshot(
     status = "failed" if errors else "building"
     async with session_factory() as session:
         async with session.begin():
-            corpus = await session.get(CorpusVersion, corpus_version_id, with_for_update=True)
+            corpus = await session.get(CorpusSnapshot, corpus_snapshot_id, with_for_update=True)
             if corpus is None:
-                raise ValueError("corpus version not found")
+                raise ValueError("corpus snapshot not found")
             corpus.status = status
             corpus.validation_report = report
     return ValidationOutcome(status=status, report=report, errors=tuple(errors))

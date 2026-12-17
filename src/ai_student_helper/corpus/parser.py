@@ -1,5 +1,4 @@
 import re
-import unicodedata
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,7 +37,6 @@ class ParsedClause:
     clause_ref: str | None
     section_path: str | None
     text_exact: str
-    text_for_search: str
     ordinal: int
 
 
@@ -212,13 +210,6 @@ class _NumberingResolver:
         return formatted or None
 
 
-def normalize_search_text(text: str) -> str:
-    """Нормализовать точный текст положения для поиска и chunks."""
-
-    normalized = unicodedata.normalize("NFC", text).lower()
-    return " ".join(normalized.split())
-
-
 def _normalize_clause_ref(raw: str) -> str:
     value = raw.strip().rstrip(".").strip()
     if value.startswith("п."):
@@ -354,7 +345,6 @@ def parse_docx(path: Path) -> ParsedDocument:
                 clause_ref=clause_ref,
                 section_path=section_path,
                 text_exact=cleaned,
-                text_for_search=normalize_search_text(cleaned),
                 ordinal=ordinal,
             )
         )

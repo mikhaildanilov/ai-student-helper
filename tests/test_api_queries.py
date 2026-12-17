@@ -73,7 +73,7 @@ async def test_create_private_query_preparing(client, session_factory, corpus_id
     assert response.status_code == 202
     body = response.json()
     assert body["status"] == "preparing"
-    assert body["corpus_version"] == "corpus-2026-12-15.1"
+    assert body["corpus_snapshot"] == "corpus-2026-12-15.1"
     assert body["rag_config_id"] == "8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11"
     query_id = uuid.UUID(body["query_id"])
 
@@ -81,7 +81,7 @@ async def test_create_private_query_preparing(client, session_factory, corpus_id
         query = await session.get(Query, query_id)
         assert query is not None
         assert query.status == "preparing"
-        assert query.corpus_version_id == corpus_id
+        assert query.corpus_snapshot_id == corpus_id
         assert query.original_text == "Можно ли перенести пересдачу?"
         dialog = await session.scalar(select(Dialog).where(Dialog.telegram_chat_id == 100))
         assert dialog is not None
@@ -459,7 +459,7 @@ async def test_get_query_public_status(client, session_factory, corpus_id) -> No
     assert body["query_id"] == query_id
     assert body["mode"] == "private"
     assert body["status"] == "preparing"
-    assert body["corpus_version"] == "corpus-2026-12-15.1"
+    assert body["corpus_snapshot"] == "corpus-2026-12-15.1"
     assert body["finished_at"] is None
     assert "outcome" not in body
     assert "text" not in body
@@ -505,10 +505,11 @@ async def test_get_completed_query_returns_public_citations(
     assert citation["claim_position"] == 0
     assert citation["document_title"] == "Правила перевода"
     assert citation["clause_ref"] == "п. 4.3"
-    assert citation["page_from"] is None
     assert citation["quote"] == "Текст положения"
     assert citation["official_url"] == "https://example.edu/document"
-    assert citation["anchor_url"] is None
+    assert "page_from" not in citation
+    assert "page_to" not in citation
+    assert "anchor_url" not in citation
     assert "diagnostics" not in body
 
 

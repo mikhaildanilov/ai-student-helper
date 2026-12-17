@@ -9,7 +9,7 @@ from ai_student_helper.db.models import (
     Answer,
     AnswerCitation,
     AnswerClaim,
-    CorpusVersion,
+    CorpusSnapshot,
     Delivery,
     Query,
     QueryAttempt,
@@ -19,6 +19,7 @@ from ai_student_helper.db.models import (
 from ai_student_helper.rag.client import ModelPermanentError, ModelTransientError
 from ai_student_helper.rag.embeddings import OnnxEmbeddingModel
 from ai_student_helper.rag.pipeline import RagPipelineImpl
+from ai_student_helper.rag.retrieval import ClauseData, _references_in_text
 from ai_student_helper.worker.app import WorkerService
 from tests.api_helpers import BOT_HEADERS
 from tests.rag_helpers import (
@@ -36,7 +37,7 @@ from tests.rag_helpers import (
     chat_user_payload,
     create_ready_inline_query,
     create_ready_private_query,
-    ensure_corpus_version,
+    ensure_corpus_snapshot,
     interpretation_json,
     make_vector,
     set_rag_config,
@@ -47,7 +48,7 @@ PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 @pytest.fixture
 async def corpus_id(session_factory):
-    return await ensure_corpus_version(session_factory)
+    return await ensure_corpus_snapshot(session_factory)
 
 
 def make_settings() -> Settings:
@@ -152,7 +153,7 @@ async def test_answered_pipeline_persists_answer_citations_and_trace(
     clause_text = "Пересдачу можно перенести при наличии справки."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text=clause_text, clause_ref="п. 4.3")],
     )
     query_id = await create_ready_private_query(client)
@@ -211,9 +212,6 @@ async def test_answered_pipeline_persists_answer_citations_and_trace(
     run = await fetch_run(session_factory, attempts[0].id)
     assert run is not None
     assert run.search_text == "перенос пересдачи"
-    assert run.original_search_text == "перенос пересдачи"
-    assert run.rephrased is False
-    assert run.search_token_count == 2
     assert run.strategy == "chunk_cosine"
     assert run.chunk_top_k == 20
     assert run.top_k == 5
@@ -249,6 +247,41 @@ async def test_answered_pipeline_persists_answer_citations_and_trace(
     assert embedding.embed_calls == [["перенос пересдачи"]]
 
 
+async def test_search_query_is_normalized_like_documents(
+    client,
+    session_factory,
+    corpus_id,
+) -> None:
+    clause_text = "Пересдачу можно перенести при наличии справки."
+    await add_document(
+        session_factory,
+        corpus_snapshot_id=corpus_id,
+        clauses=[ClauseSpec(text=clause_text)],
+    )
+    query_id = await create_ready_private_query(client)
+    fake = FakeGigaChatClient(
+        chat_responses=[
+            interpretation_json(search_query="перенос\u00a0пересдачи   срочно"),
+            answer_json(
+                claims=[
+                    {
+                        "text": clause_text,
+                        "citations": [{"label": "C1", "quote": clause_text}],
+                    }
+                ]
+            ),
+        ]
+    )
+    embedding = FakeEmbeddingModel()
+
+    assert await run_query(session_factory, query_id, fake, embedding) == "completed"
+    attempts = await fetch_attempts(session_factory, query_id)
+    run = await fetch_run(session_factory, attempts[0].id)
+    assert run is not None
+    assert run.search_text == "перенос пересдачи срочно"
+    assert embedding.embed_calls == [["перенос пересдачи срочно"]]
+
+
 async def test_partial_outcome_contains_unsupported_parts(
     client,
     session_factory,
@@ -257,7 +290,7 @@ async def test_partial_outcome_contains_unsupported_parts(
     clause_text = "Пересдачу можно перенести при наличии справки."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text=clause_text)],
     )
     query_id = await create_ready_private_query(client)
@@ -293,7 +326,7 @@ async def test_insufficient_evidence_no_relevant_clause(
     clause_text = "Пересдачу можно перенести при наличии справки."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text=clause_text)],
     )
     query_id = await create_ready_private_query(client)
@@ -329,7 +362,7 @@ async def test_needs_clarification_before_search(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести при наличии справки.")],
     )
     query_id = await create_ready_private_query(client, text="А можно перенести?")
@@ -364,7 +397,7 @@ async def test_conflicting_sources_requires_two_clauses(
     second_text = "Пересдачу нельзя перенести."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         spec=DocumentSpec(
             title="Правила перевода",
             clauses=[
@@ -378,7 +411,7 @@ async def test_conflicting_sources_requires_two_clauses(
     )
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         spec=DocumentSpec(
             title="Правила пересдачи",
             clauses=[
@@ -432,7 +465,7 @@ async def test_historical_question_returns_unavailable_without_search(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести при наличии справки.")],
     )
     query_id = await create_ready_private_query(
@@ -468,7 +501,7 @@ async def test_historical_question_answer_too_long_fails_permanently(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести при наличии справки.")],
     )
     await set_rag_config(session_factory, max_answer_chars=10)
@@ -505,7 +538,7 @@ async def test_invalid_citation_repaired_successfully(
     clause_text = "Пересдачу можно перенести при наличии справки."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text=clause_text)],
     )
     query_id = await create_ready_private_query(client)
@@ -554,7 +587,7 @@ async def test_invalid_citation_after_repair_fails_permanently(
     clause_text = "Пересдачу можно перенести при наличии справки."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text=clause_text)],
     )
     query_id = await create_ready_private_query(client)
@@ -590,7 +623,7 @@ async def test_answer_length_repair_success_and_failure(
     clause_text = "Справка нужна для переноса."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text=clause_text)],
     )
     await set_rag_config(session_factory, max_answer_chars=40)
@@ -639,7 +672,7 @@ async def test_answer_length_repair_success_and_failure(
     assert await fetch_answer(session_factory, second_query) is None
 
 
-async def test_long_search_query_is_rephrased_for_embedding(
+async def test_long_search_query_fails_without_embedding_or_generation(
     client,
     session_factory,
     corpus_id,
@@ -647,69 +680,14 @@ async def test_long_search_query_is_rephrased_for_embedding(
     clause_text = "Пересдачу можно перенести при наличии справки."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text=clause_text)],
     )
     await set_rag_config(session_factory, embedding_max_input_tokens=10)
     query_id = await create_ready_private_query(client, text="Длинный вопрос студента")
     long_query = " ".join(["слово"] * 20)
     fake = FakeGigaChatClient(
-        chat_responses=[
-            interpretation_json(search_query=long_query),
-            "перенос пересдачи",
-            answer_json(
-                claims=[
-                    {
-                        "text": clause_text,
-                        "citations": [{"label": "C1", "quote": clause_text}],
-                    }
-                ]
-            ),
-        ]
-    )
-    embedding = FakeEmbeddingModel(max_input_tokens=10)
-
-    assert await run_query(session_factory, query_id, fake, embedding) == "completed"
-    assert len(fake.chat_calls) == 3
-    assert "сокращаешь" in chat_system_prompt(fake.chat_calls[1][1])
-    assert embedding.embed_calls == [["перенос пересдачи"]]
-    query, _ = await fetch_query_and_delivery(session_factory, query_id)
-    assert query is not None
-    assert query.original_text == "Длинный вопрос студента"
-    attempts = await fetch_attempts(session_factory, query_id)
-    payloads = [chat_user_payload(call[1]) for call in fake.chat_calls]
-    assert all(payload["attempt_id"] == str(attempts[0].id) for payload in payloads)
-    assert all(
-        {"chat_id", "inline_message_id", "telegram_user_id"}.isdisjoint(payload)
-        for payload in payloads
-    )
-    run = await fetch_run(session_factory, attempts[0].id)
-    assert run is not None
-    assert run.rephrased is True
-    assert run.original_search_text == long_query
-    assert run.search_text == "перенос пересдачи"
-    assert run.search_token_count == 2
-
-
-async def test_long_search_query_rephrase_retry_fails(
-    client,
-    session_factory,
-    corpus_id,
-) -> None:
-    await add_document(
-        session_factory,
-        corpus_version_id=corpus_id,
-        clauses=[ClauseSpec(text="Пересдачу можно перенести при наличии справки.")],
-    )
-    await set_rag_config(session_factory, embedding_max_input_tokens=10)
-    query_id = await create_ready_private_query(client)
-    long_query = " ".join(["слово"] * 20)
-    fake = FakeGigaChatClient(
-        chat_responses=[
-            interpretation_json(search_query=long_query),
-            long_query,
-            long_query,
-        ]
+        chat_responses=[interpretation_json(search_query=long_query)]
     )
     embedding = FakeEmbeddingModel(max_input_tokens=10)
 
@@ -717,12 +695,16 @@ async def test_long_search_query_rephrase_retry_fails(
     query, delivery = await fetch_query_and_delivery(session_factory, query_id)
     assert query is not None
     assert query.status == "failed"
-    assert query.error_code == "QUERY_REPHRASE_FAILED"
+    assert query.error_code == "QUERY_TOO_LONG"
     assert delivery is not None
     assert delivery.status == "ready"
-    assert len(fake.chat_calls) == 3
+    assert len(fake.chat_calls) == 1
     assert embedding.embed_calls == []
     assert await fetch_answer(session_factory, query_id) is None
+    attempts = await fetch_attempts(session_factory, query_id)
+    assert attempts[0].status == "failed"
+    assert attempts[0].error_code == "QUERY_TOO_LONG"
+    assert await fetch_run(session_factory, attempts[0].id) is None
 
 
 async def test_long_clause_uses_chunks_when_full_text_does_not_fit_budget(
@@ -736,7 +718,7 @@ async def test_long_clause_uses_chunks_when_full_text_does_not_fit_budget(
     split = len(first_part)
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[
             ClauseSpec(
                 text=clause_text,
@@ -798,6 +780,90 @@ async def test_long_clause_uses_chunks_when_full_text_does_not_fit_budget(
     assert excluded[0].reject_reason == "CONTEXT_BUDGET"
 
 
+async def test_neighbor_chunks_loaded_when_full_clause_does_not_fit_budget(
+    client,
+    session_factory,
+    corpus_id,
+) -> None:
+    first_text = "Первая часть содержит общие правила и условия."
+    middle_text = "Пересдачу можно перенести при наличии заявления."
+    last_text = "Последняя часть описывает сроки и порядок."
+    clause_text = f"{first_text} {middle_text} {last_text}"
+    middle_start = len(first_text) + 1
+    middle_end = middle_start + len(middle_text)
+    last_start = middle_end + 1
+    await add_document(
+        session_factory,
+        corpus_snapshot_id=corpus_id,
+        clauses=[
+            ClauseSpec(
+                text=clause_text,
+                clause_ref="п. 7",
+                chunks=[
+                    ChunkSpec(0, len(first_text), vector=make_vector(0.8, 0.6)),
+                    ChunkSpec(middle_start, middle_end, vector=make_vector()),
+                    ChunkSpec(last_start, len(clause_text), vector=make_vector(0.6, 0.8)),
+                ],
+            )
+        ],
+    )
+    await set_rag_config(
+        session_factory,
+        chunk_top_k=1,
+        context_budget_tokens=30,
+    )
+    query_id = await create_ready_private_query(client)
+    fake = FakeGigaChatClient(
+        chat_responses=[
+            interpretation_json(),
+            answer_json(
+                claims=[
+                    {
+                        "text": middle_text,
+                        "citations": [{"label": "C1", "quote": middle_text}],
+                    }
+                ]
+            ),
+        ]
+    )
+
+    assert await run_query(session_factory, query_id, fake) == "completed"
+    generation_payload = chat_user_payload(fake.chat_calls[1][1])
+    fragment = generation_payload["fragments"][0]
+    assert fragment["full_clause"] is False
+    assert fragment["chunk_range"] == [0, 1]
+    assert first_text in fragment["text"]
+    assert middle_text in fragment["text"]
+    assert last_text not in fragment["text"]
+    attempts = await fetch_attempts(session_factory, query_id)
+    run = await fetch_run(session_factory, attempts[0].id)
+    assert run is not None
+    candidates = await fetch_candidates(session_factory, run.id)
+    assert len(candidates) == 1
+    assert candidates[0].included_in_prompt is True
+    assert candidates[0].cited_in_answer is True
+
+
+def test_reference_pattern_supports_clause_ref_forms() -> None:
+    def clause(clause_ref: str) -> ClauseData:
+        return ClauseData(
+            id=uuid.uuid4(),
+            corpus_document_id=uuid.uuid4(),
+            clause_key=f"clause-{clause_ref}",
+            clause_ref=clause_ref,
+            section_path=None,
+            ordinal=0,
+            text_exact="Текст",
+        )
+
+    for clause_ref in ("пункт 2.1", "п. 2.1", "2.1"):
+        assert _references_in_text("регулируется пунктом 2.1.", clause(clause_ref)) is not None
+        assert _references_in_text("порядок из 2.1", clause(clause_ref)) is not None
+    assert _references_in_text("порядок из 2.1.3", clause("п. 2.1")) is None
+    assert _references_in_text("см. Приложение 1 к правилам", clause("Приложение 1")) is not None
+    assert _references_in_text("Порядок перевода студентов", clause("Порядок перевода")) is not None
+
+
 async def test_context_expansion_by_clause_ref(
     client,
     session_factory,
@@ -807,16 +873,16 @@ async def test_context_expansion_by_clause_ref(
     referenced = "Пересдачу можно перенести при наличии справки."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[
             ClauseSpec(
                 text=referencing,
-                clause_ref="1.1",
+                clause_ref="п. 1.1",
                 chunks=[ChunkSpec(0, len(referencing), vector=make_vector())],
             ),
             ClauseSpec(
                 text=referenced,
-                clause_ref="2.1",
+                clause_ref="п. 2.1",
                 chunks=[
                     ChunkSpec(
                         0,
@@ -877,7 +943,7 @@ async def test_quote_validation_normalizes_unicode_and_whitespace(
     clause_text = "Пересдачу\u00a0можно  перенести\nпри наличии справки."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text=clause_text)],
     )
     query_id = await create_ready_private_query(client)
@@ -911,7 +977,7 @@ async def test_private_history_uses_delivered_assistant_messages_and_inline_has_
     clause_text = "Пересдачу можно перенести при наличии справки."
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text=clause_text)],
     )
     first_query = await create_ready_private_query(client, text="Первый вопрос")
@@ -994,7 +1060,7 @@ async def test_missing_prompt_version_fails_permanently(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
     )
     await set_rag_config(session_factory, prompt_version="v999")
@@ -1018,7 +1084,7 @@ async def test_transient_model_error_returns_to_accepted(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
     )
     query_id = await create_ready_private_query(client)
@@ -1043,7 +1109,7 @@ async def test_embedding_dimension_mismatch_is_permanent(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
     )
     query_id = await create_ready_private_query(client)
@@ -1065,7 +1131,7 @@ async def test_embedding_transient_error_from_model_returns_to_accepted(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
     )
     query_id = await create_ready_private_query(client)
@@ -1091,7 +1157,7 @@ async def test_embedding_permanent_error_from_model_fails_query(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
     )
     query_id = await create_ready_private_query(client)
@@ -1119,7 +1185,7 @@ async def test_pipeline_embedding_metadata_failure_is_permanent(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
     )
     query_id = await create_ready_private_query(client)
@@ -1157,13 +1223,13 @@ async def test_pipeline_rejects_corpus_artifact_mismatch(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
     )
     query_id = await create_ready_private_query(client)
     async with session_factory() as session:
         async with session.begin():
-            corpus = await session.get(CorpusVersion, corpus_id)
+            corpus = await session.get(CorpusSnapshot, corpus_id)
             assert corpus is not None
             corpus.embedding_artifact_sha256 = "other-sha"
     fake = FakeGigaChatClient()
@@ -1195,7 +1261,7 @@ async def test_pipeline_rejects_loaded_embedding_model_mismatch(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
     )
     query_id = await create_ready_private_query(client)
@@ -1219,7 +1285,7 @@ async def test_pipeline_rejects_config_limit_above_model_limit(
 ) -> None:
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
     )
     await set_rag_config(session_factory, embedding_max_input_tokens=100)

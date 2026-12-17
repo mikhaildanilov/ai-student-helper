@@ -227,7 +227,7 @@ async def claim_query(
                 attempt_no=attempt_no,
                 worker_id=worker_id,
                 rag_config_id=query.rag_config_id,
-                corpus_version_id=query.corpus_version_id,
+                corpus_snapshot_id=query.corpus_snapshot_id,
                 prompt_version=rag_config.prompt_version,
                 generation_model_id=rag_config.generation_model_id,
                 embedding_model_id=rag_config.embedding_model_id,

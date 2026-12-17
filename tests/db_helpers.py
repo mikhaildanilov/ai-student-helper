@@ -92,7 +92,7 @@ async def execute(database_url: str, query: str, *args: object) -> None:
 
 async def insert_query(
     database_url: str,
-    corpus_version_id: uuid.UUID,
+    corpus_snapshot_id: uuid.UUID,
     *,
     idempotency_key: str | None = None,
     mode: str = "private",
@@ -104,14 +104,14 @@ async def insert_query(
             """
             INSERT INTO queries (
                 mode, original_text, telegram_user_id, idempotency_key,
-                request_hash, corpus_version_id, rag_config_id
+                request_hash, corpus_snapshot_id, rag_config_id
             ) VALUES ($1, 'Вопрос', 100, $2, 'hash', $3,
                       '8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11')
             RETURNING id
             """,
             mode,
             key,
-            corpus_version_id,
+            corpus_snapshot_id,
         )
         return value
     finally:

@@ -4,6 +4,7 @@ x-app-image: &app-image
   build:
     context: .
     dockerfile: Dockerfile
+    network: host
   image: ai-student-helper:local
 
 x-default-logging: &default-logging
@@ -31,8 +32,7 @@ x-dagster-environment: &dagster-environment
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 x-dagster-volumes: &dagster-volumes
-  - ./data/documents:/app/data/documents:ro
-  - ./data/sources.yaml:/app/data/sources.yaml:ro
+  - ./data:/app/data:ro
   - ./models/qwen3-embedding-0.6b-int8-onnx:/app/models/qwen3-embedding-0.6b-int8-onnx:ro
   - artifacts:/app/artifacts
   - dagster_home:/app/dagster_home
@@ -225,6 +225,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      dagster-webserver:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD

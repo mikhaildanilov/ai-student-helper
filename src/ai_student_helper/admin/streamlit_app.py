@@ -10,7 +10,7 @@ PAGES = (
     "Список запросов",
     "Карточка запроса и поиск",
     "Ответ и доставка",
-    "Сборки корпуса",
+    "Снимки корпуса",
 )
 
 
@@ -71,7 +71,7 @@ class AdminApiClient:
         mode: str | None = None,
         status: str | None = None,
         outcome: str | None = None,
-        corpus_version_id: str | None = None,
+        corpus_snapshot_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
         reveal_personal_data: bool = False,
@@ -91,8 +91,8 @@ class AdminApiClient:
             params["status"] = status
         if outcome is not None:
             params["outcome"] = outcome
-        if corpus_version_id is not None:
-            params["corpus_version_id"] = corpus_version_id
+        if corpus_snapshot_id is not None:
+            params["corpus_snapshot_id"] = corpus_snapshot_id
         return self._get("/v1/admin/queries", params=params)
 
     def get_query_trace(
@@ -170,7 +170,7 @@ def render_query_list(api: AdminApiClient) -> None:
                 "режим": item["mode"],
                 "статус": item["status"],
                 "исход": item.get("outcome"),
-                "сборка": item.get("corpus_version"),
+                "снимок": item.get("corpus_snapshot"),
                 "доставка": item.get("delivery_status"),
                 "telegram_user_id": item.get("telegram_user_id"),
                 "вопрос": (
@@ -220,7 +220,7 @@ def render_query_card(api: AdminApiClient) -> None:
         {
             "режим": query["mode"],
             "статус": query["status"],
-            "сборка": query.get("corpus_version"),
+            "снимок": query.get("corpus_snapshot"),
             "граница истории": query.get("context_before_seq"),
         }
     )
@@ -231,9 +231,6 @@ def render_query_card(api: AdminApiClient) -> None:
             st.json(
                 {
                     "search_text": run["search_text"],
-                    "original_search_text": run["original_search_text"],
-                    "rephrased": run["rephrased"],
-                    "search_token_count": run["search_token_count"],
                     "strategy": run["strategy"],
                     "chunk_top_k": run["chunk_top_k"],
                     "top_k": run["top_k"],
@@ -287,6 +284,7 @@ def render_answer_and_delivery(api: AdminApiClient) -> None:
                 "outcome": answer["outcome"],
                 "reason_code": answer.get("reason_code"),
                 "clarification_question": answer.get("clarification_question"),
+                "unsupported_parts": answer.get("unsupported_parts", []),
             }
         )
         st.text(answer["answer_text"])
@@ -306,6 +304,7 @@ def render_answer_and_delivery(api: AdminApiClient) -> None:
                         "claim_position": claim["position"],
                         "clause_ref": citation["clause_ref"],
                         "document_title": citation["document_title"],
+                        "official_url": citation["official_url"],
                         "quote": citation["quote"],
                     }
                 )
@@ -335,26 +334,26 @@ def render_answer_and_delivery(api: AdminApiClient) -> None:
 
 
 def render_corpora(api: AdminApiClient) -> None:
-    st.subheader("Сборки корпуса")
+    st.subheader("Снимки корпуса")
     try:
         payload = api.list_corpora()
     except AdminApiClientError as exc:
-        st.error(f"Не удалось загрузить сборки: {exc.error_code}")
+        st.error(f"Не удалось загрузить снимки: {exc.error_code}")
         return
     st.write(
         {
-            "активный снимок": payload.get("active_corpus_version_id"),
+            "активный снимок": payload.get("active_corpus_snapshot_id"),
         }
     )
     for corpus in payload.get("corpora", []):
         title = (
-            f"{corpus['version_label']} — {corpus['status']}"
+            f"{corpus['snapshot_label']} — {corpus['status']}"
             f"{' (активный)' if corpus['is_active'] else ''}"
         )
         with st.expander(title):
             st.json(
                 {
-                    "corpus_version_id": corpus["corpus_version_id"],
+                    "corpus_snapshot_id": corpus["corpus_snapshot_id"],
                     "fingerprint": corpus["fingerprint"],
                     "embedding_model_id": corpus["embedding_model_id"],
                     "embedding_artifact_sha256": corpus["embedding_artifact_sha256"],

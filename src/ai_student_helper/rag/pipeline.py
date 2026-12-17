@@ -16,7 +16,8 @@ from ai_student_helper.db.models import (
     AnswerCitation,
     AnswerClaim,
     Clause,
-    CorpusVersion,
+    ClauseChunk,
+    CorpusSnapshot,
     Message,
     Outcome,
     Query,
@@ -25,6 +26,7 @@ from ai_student_helper.db.models import (
     RetrievalCandidate,
     RetrievalRun,
 )
+from ai_student_helper.rag.chunking import normalize_text
 from ai_student_helper.rag.client import (
     ChatClient,
     ChatMessage,
@@ -36,12 +38,12 @@ from ai_student_helper.rag.embeddings import EmbeddingModel, OnnxEmbeddingModel
 from ai_student_helper.rag.generation import (
     GenerationFailure,
     generate_validated_answer,
-    rephrase_search_query,
     run_interpretation,
 )
 from ai_student_helper.rag.prompts import PromptConfigurationError, PromptSet, load_prompts
 from ai_student_helper.rag.retrieval import (
     EMBEDDING_DIMENSION,
+    ChunkData,
     ClauseData,
     ContextResult,
     HistoryMessage,
@@ -83,7 +85,7 @@ class AttemptContext:
     attempt_no: int
     worker_id: str
     rag_config_id: uuid.UUID
-    corpus_version_id: uuid.UUID
+    corpus_snapshot_id: uuid.UUID
     prompt_version: str
     generation_model_id: str
     embedding_model_id: str
@@ -124,7 +126,7 @@ class QueryData:
     query_id: uuid.UUID
     original_text: str
     mode: str
-    corpus_version_id: uuid.UUID
+    corpus_snapshot_id: uuid.UUID
     corpus_embedding_model_id: str
     chunker_version: str
     config: PipelineConfig
@@ -134,9 +136,6 @@ class QueryData:
 @dataclass(frozen=True)
 class SearchTrace:
     search_text: str
-    original_search_text: str
-    rephrased: bool
-    search_token_count: int
     embedding_model_id: str
     model_input_hash: str
     applied_filters: dict[str, Any]
@@ -149,11 +148,21 @@ def _clause_from_orm(clause: Clause) -> ClauseData:
         clause_key=clause.clause_key,
         clause_ref=clause.clause_ref,
         section_path=clause.section_path,
-        page_from=clause.page_from,
-        page_to=clause.page_to,
         ordinal=clause.ordinal,
         text_exact=clause.text_exact,
-        anchor_url=clause.anchor_url,
+    )
+
+
+def _chunk_from_orm(chunk: ClauseChunk) -> ChunkData:
+    return ChunkData(
+        id=chunk.id,
+        clause_id=chunk.clause_id,
+        chunk_index=chunk.chunk_index,
+        char_start=chunk.char_start,
+        char_end=chunk.char_end,
+        token_count=chunk.token_count,
+        embedding_text=chunk.embedding_text,
+        input_hash=chunk.input_hash,
     )
 
 
@@ -224,9 +233,9 @@ class RagPipelineImpl:
         async with self._session_factory() as session:
             row = (
                 await session.execute(
-                    select(Query, RagConfig, CorpusVersion)
+                    select(Query, RagConfig, CorpusSnapshot)
                     .join(RagConfig, Query.rag_config_id == RagConfig.id)
-                    .join(CorpusVersion, Query.corpus_version_id == CorpusVersion.id)
+                    .join(CorpusSnapshot, Query.corpus_snapshot_id == CorpusSnapshot.id)
                     .where(Query.id == context.query_id)
                 )
             ).first()
@@ -286,7 +295,7 @@ class RagPipelineImpl:
                 query_id=query.id,
                 original_text=query.original_text,
                 mode=query.mode,
-                corpus_version_id=query.corpus_version_id,
+                corpus_snapshot_id=query.corpus_snapshot_id,
                 corpus_embedding_model_id=corpus.embedding_model_id,
                 chunker_version=corpus.chunker_version,
                 config=config,
@@ -314,21 +323,15 @@ class RagPipelineImpl:
         self,
         *,
         search_text: str,
-        original_search_text: str,
-        rephrased: bool,
-        search_token_count: int,
         embedding_model_id: str,
         data: QueryData,
     ) -> SearchTrace:
         return SearchTrace(
             search_text=search_text,
-            original_search_text=original_search_text,
-            rephrased=rephrased,
-            search_token_count=search_token_count,
             embedding_model_id=embedding_model_id,
             model_input_hash=_model_input_hash(search_text),
             applied_filters={
-                "corpus_version_id": str(data.corpus_version_id),
+                "corpus_snapshot_id": str(data.corpus_snapshot_id),
                 "chunker_version": data.chunker_version,
                 "embedding_artifact_sha256": data.config.embedding_artifact_sha256,
                 "top_k": data.config.top_k,
@@ -352,9 +355,6 @@ class RagPipelineImpl:
                 id=run_id,
                 query_attempt_id=attempt_id,
                 search_text=trace.search_text,
-                original_search_text=trace.original_search_text,
-                rephrased=trace.rephrased,
-                search_token_count=trace.search_token_count,
                 strategy=data.config.retrieval_strategy,
                 chunk_top_k=data.config.chunk_top_k,
                 top_k=data.config.top_k,
@@ -582,28 +582,10 @@ class RagPipelineImpl:
 
         embedding_started = perf_counter()
         embedding_model = data.config.embedding_model_id
-        token_counts = await self._count_tokens([interpretation.search_query])
-        query_token_count = token_counts[0]
-        original_search_text = interpretation.search_query
-        if query_token_count <= data.config.embedding_max_input_tokens:
-            search_text = interpretation.search_query
-            search_token_count = query_token_count
-            rephrased = False
-        else:
-            try:
-                search_text, search_token_count = await rephrase_search_query(
-                    self._chat,
-                    self._count_tokens,
-                    prompt=prompts.query_rephrase,
-                    model=context.generation_model_id,
-                    search_query=interpretation.search_query,
-                    token_count=query_token_count,
-                    max_tokens=data.config.embedding_max_input_tokens,
-                    attempt_id=str(context.attempt_id),
-                )
-            except GenerationFailure as exc:
-                raise PipelinePermanentError(exc.error_code) from exc
-            rephrased = True
+        search_text = normalize_text(interpretation.search_query)
+        token_counts = await self._count_tokens([search_text])
+        if token_counts[0] > data.config.embedding_max_input_tokens:
+            raise PipelinePermanentError("QUERY_TOO_LONG")
         vectors = await self._embeddings([search_text])
         if len(vectors) != 1 or len(vectors[0]) != EMBEDDING_DIMENSION:
             raise PipelinePermanentError("EMBEDDING_DIMENSION_MISMATCH")
@@ -611,9 +593,6 @@ class RagPipelineImpl:
 
         trace = self._trace(
             search_text=search_text,
-            original_search_text=original_search_text,
-            rephrased=rephrased,
-            search_token_count=search_token_count,
             embedding_model_id=embedding_model,
             data=data,
         )
@@ -622,7 +601,7 @@ class RagPipelineImpl:
         async with self._session_factory() as session:
             retrieved = await search_chunks(
                 session,
-                corpus_version_id=data.corpus_version_id,
+                corpus_snapshot_id=data.corpus_snapshot_id,
                 chunker_version=data.chunker_version,
                 embedding_vector=vectors[0],
                 embedding_model_id=embedding_model,
@@ -633,6 +612,7 @@ class RagPipelineImpl:
                 top_k=data.config.top_k,
             )
             reference_clauses: list[ClauseData] = []
+            all_clause_chunks: dict[uuid.UUID, tuple[ChunkData, ...]] = {}
             if clause_candidates:
                 corpus_document_ids = {
                     candidate.clause.corpus_document_id for candidate in clause_candidates
@@ -643,6 +623,26 @@ class RagPipelineImpl:
                     )
                 ).all()
                 reference_clauses = [_clause_from_orm(clause) for clause in reference_rows]
+                chunk_rows = (
+                    await session.scalars(
+                        select(ClauseChunk)
+                        .where(
+                            ClauseChunk.clause_id.in_(
+                                [candidate.clause.id for candidate in clause_candidates]
+                            ),
+                            ClauseChunk.chunker_version == data.chunker_version,
+                        )
+                        .order_by(ClauseChunk.clause_id, ClauseChunk.chunk_index)
+                    )
+                ).all()
+                grouped_chunks: dict[uuid.UUID, list[ChunkData]] = {}
+                for chunk_row in chunk_rows:
+                    grouped_chunks.setdefault(chunk_row.clause_id, []).append(
+                        _chunk_from_orm(chunk_row)
+                    )
+                all_clause_chunks = {
+                    clause_id: tuple(chunks) for clause_id, chunks in grouped_chunks.items()
+                }
 
         async def count_context_tokens(texts: list[str]) -> list[int]:
             return await self._count_tokens(texts)
@@ -651,6 +651,7 @@ class RagPipelineImpl:
             retrieved=retrieved,
             clause_candidates=clause_candidates,
             reference_clauses=reference_clauses,
+            all_clause_chunks=all_clause_chunks,
             context_budget_tokens=data.config.context_budget_tokens,
             top_k=data.config.top_k,
             max_reference_expansions=data.config.max_reference_expansions,

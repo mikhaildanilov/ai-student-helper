@@ -71,7 +71,7 @@ async def claim_deliveries(
     """Захватить готовые или просроченные доставки с арендой."""
 
     now = datetime.now(UTC)
-    expired_failures = 0
+    failed_attempt_codes: list[str] = []
     items: list[dict[str, Any]] = []
     async with session.begin():
         statement = (
@@ -93,15 +93,14 @@ async def claim_deliveries(
         )
         deliveries = list((await session.scalars(statement)).all())
         for delivery in deliveries:
-            if (
-                delivery.status == DeliveryStatus.CLAIMED.value
-                and delivery.attempt_count >= delivery.max_attempts
-            ):
+            if delivery.attempt_count >= delivery.max_attempts:
+                expired_claim = delivery.status == DeliveryStatus.CLAIMED.value
+                error_code = "LEASE_EXPIRED" if expired_claim else "MAX_ATTEMPTS_EXCEEDED"
                 delivery.status = DeliveryStatus.FAILED.value
-                delivery.last_error_code = "LEASE_EXPIRED"
+                delivery.last_error_code = error_code
                 delivery.lease_until = None
                 delivery.updated_at = now
-                expired_failures += 1
+                failed_attempt_codes.append(error_code)
                 continue
             query = await session.get(Query, delivery.query_id)
             if query is None:
@@ -125,8 +124,8 @@ async def claim_deliveries(
             item["result"] = await _build_delivery_result(session, query)
             items.append(item)
         await session.flush()
-    for _ in range(expired_failures):
-        record_delivery_attempt("failed", "LEASE_EXPIRED")
+    for error_code in failed_attempt_codes:
+        record_delivery_attempt("failed", error_code)
     return {"deliveries": items}
 
 
@@ -223,13 +222,21 @@ async def report_delivery(
             metric_result = "delivered"
             metric_error = None
         elif payload.status == "retry":
-            delivery.status = DeliveryStatus.READY.value
-            delivery.next_attempt_at = now + retry_delay(delivery.attempt_count)
-            delivery.last_error_code = payload.error_code
-            delivery.lease_until = None
-            delivery.updated_at = now
-            metric_result = "retry"
-            metric_error = payload.error_code
+            if delivery.attempt_count >= delivery.max_attempts:
+                delivery.status = DeliveryStatus.FAILED.value
+                delivery.last_error_code = "MAX_ATTEMPTS_EXCEEDED"
+                delivery.lease_until = None
+                delivery.updated_at = now
+                metric_result = "failed"
+                metric_error = "MAX_ATTEMPTS_EXCEEDED"
+            else:
+                delivery.status = DeliveryStatus.READY.value
+                delivery.next_attempt_at = now + retry_delay(delivery.attempt_count)
+                delivery.last_error_code = payload.error_code
+                delivery.lease_until = None
+                delivery.updated_at = now
+                metric_result = "retry"
+                metric_error = payload.error_code
         else:
             delivery.status = DeliveryStatus.FAILED.value
             delivery.last_error_code = payload.error_code

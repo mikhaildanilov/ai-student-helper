@@ -34,7 +34,7 @@ TABLES = {
     "clauses",
     "clause_chunks",
     "clause_embeddings",
-    "corpus_versions",
+    "corpus_snapshots",
     "corpus_documents",
     "corpus_state",
 }
@@ -66,7 +66,7 @@ def insert_corpus_version(
     return run_async(
         fetch_value(
             url,
-            "INSERT INTO corpus_versions (version_label, status, fingerprint, "
+            "INSERT INTO corpus_snapshots (snapshot_label, status, fingerprint, "
             "embedding_model_id, embedding_artifact_sha256, chunker_version) "
             "VALUES ($1, $2, $3, 'Qwen/Qwen3-Embedding-0.6B-int8-onnx', 'sha', 'v1') "
             "RETURNING id",
@@ -79,18 +79,18 @@ def insert_corpus_version(
 
 def insert_corpus_document(
     url: str,
-    corpus_version_id: uuid.UUID,
+    corpus_snapshot_id: uuid.UUID,
     *,
     document_key: str = "doc",
 ) -> uuid.UUID:
     return run_async(
         fetch_value(
             url,
-            "INSERT INTO corpus_documents (corpus_version_id, document_key, title, "
+            "INSERT INTO corpus_documents (corpus_snapshot_id, document_key, title, "
             "source_location, official_url, content_hash, artifact_uri) "
             "VALUES ($1, $2, 'Документ', 'doc.docx', 'https://example.edu/doc', 'hash', "
             "'artifacts/hash.docx') RETURNING id",
-            corpus_version_id,
+            corpus_snapshot_id,
             document_key,
         )
     )
@@ -115,6 +115,52 @@ def test_migration_upgrade_and_rollback(empty_database_url) -> None:
         )
         == 1
     )
+    clause_columns = run_async(
+        fetch_value(
+            empty_database_url,
+            "SELECT array_agg(column_name) FROM information_schema.columns "
+            "WHERE table_name = 'clauses'",
+        )
+    )
+    assert set(clause_columns) == {
+        "id",
+        "corpus_document_id",
+        "clause_key",
+        "clause_ref",
+        "section_path",
+        "ordinal",
+        "text_exact",
+    }
+    query_columns = run_async(
+        fetch_value(
+            empty_database_url,
+            "SELECT array_agg(column_name) FROM information_schema.columns "
+            "WHERE table_name = 'queries'",
+        )
+    )
+    assert "corpus_snapshot_id" in query_columns
+    snapshot_columns = run_async(
+        fetch_value(
+            empty_database_url,
+            "SELECT array_agg(column_name) FROM information_schema.columns "
+            "WHERE table_name = 'corpus_snapshots'",
+        )
+    )
+    assert "snapshot_label" in snapshot_columns
+    run_columns = run_async(
+        fetch_value(
+            empty_database_url,
+            "SELECT array_agg(column_name) FROM information_schema.columns "
+            "WHERE table_name = 'retrieval_runs'",
+        )
+    )
+    assert {
+        "original_search_text",
+        "rephrased",
+        "search_token_count",
+        "evaluation_date",
+        "time_scope",
+    }.isdisjoint(run_columns)
 
     downgrade_database(empty_database_url)
 
@@ -156,7 +202,7 @@ def test_migration_resets_active_pointer_of_empty_snapshot(empty_database_url) -
     status = run_async(
         fetch_value(
             empty_database_url,
-            "SELECT status FROM corpus_versions WHERE id = $1",
+            "SELECT status FROM corpus_snapshots WHERE id = $1",
             snapshot_id,
         )
     )
@@ -196,15 +242,15 @@ def test_seed_rag_config_v1_and_state(migrated_database_url) -> None:
 
 
 def test_idempotency_key_is_unique(migrated_database_url) -> None:
-    corpus_version_id = insert_corpus_version(migrated_database_url)
-    run_async(insert_query(migrated_database_url, corpus_version_id, idempotency_key="same"))
+    corpus_snapshot_id = insert_corpus_version(migrated_database_url)
+    run_async(insert_query(migrated_database_url, corpus_snapshot_id, idempotency_key="same"))
 
     with pytest.raises(asyncpg.UniqueViolationError):
-        run_async(insert_query(migrated_database_url, corpus_version_id, idempotency_key="same"))
+        run_async(insert_query(migrated_database_url, corpus_snapshot_id, idempotency_key="same"))
 
 
 def test_queries_check_constraints(migrated_database_url) -> None:
-    corpus_version_id = insert_corpus_version(migrated_database_url)
+    corpus_snapshot_id = insert_corpus_version(migrated_database_url)
 
     with pytest.raises(asyncpg.CheckViolationError):
         run_async(
@@ -213,13 +259,13 @@ def test_queries_check_constraints(migrated_database_url) -> None:
                 """
                 INSERT INTO queries (
                     mode, original_text, telegram_user_id, status, idempotency_key,
-                    request_hash, corpus_version_id, rag_config_id
+                    request_hash, corpus_snapshot_id, rag_config_id
                 ) VALUES (
                     'private', 'q', 1, 'accepted', 'key-1', 'h', $1,
                     '8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11'
                 )
                 """,
-                corpus_version_id,
+                corpus_snapshot_id,
             )
         )
 
@@ -230,19 +276,19 @@ def test_queries_check_constraints(migrated_database_url) -> None:
                 """
                 INSERT INTO queries (
                     mode, original_text, telegram_user_id, idempotency_key, request_hash,
-                    corpus_version_id, rag_config_id, max_attempts
+                    corpus_snapshot_id, rag_config_id, max_attempts
                 ) VALUES (
                     'inline', 'q', 1, 'key-2', 'h', $1,
                     '8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11', 0
                 )
                 """,
-                corpus_version_id,
+                corpus_snapshot_id,
             )
         )
 
 
 def test_messages_uniqueness_and_assistant_history(migrated_database_url) -> None:
-    corpus_version_id = insert_corpus_version(migrated_database_url)
+    corpus_snapshot_id = insert_corpus_version(migrated_database_url)
     dialog_id = run_async(
         fetch_value(
             migrated_database_url,
@@ -250,7 +296,7 @@ def test_messages_uniqueness_and_assistant_history(migrated_database_url) -> Non
             "VALUES (100, 200) RETURNING id",
         )
     )
-    query_id = run_async(insert_query(migrated_database_url, corpus_version_id))
+    query_id = run_async(insert_query(migrated_database_url, corpus_snapshot_id))
 
     run_async(
         execute(
@@ -285,10 +331,10 @@ def test_messages_uniqueness_and_assistant_history(migrated_database_url) -> Non
 
 
 def test_delivery_address_rules_and_uniqueness(migrated_database_url) -> None:
-    corpus_version_id = insert_corpus_version(migrated_database_url)
-    first_query = run_async(insert_query(migrated_database_url, corpus_version_id))
-    second_query = run_async(insert_query(migrated_database_url, corpus_version_id))
-    third_query = run_async(insert_query(migrated_database_url, corpus_version_id))
+    corpus_snapshot_id = insert_corpus_version(migrated_database_url)
+    first_query = run_async(insert_query(migrated_database_url, corpus_snapshot_id))
+    second_query = run_async(insert_query(migrated_database_url, corpus_snapshot_id))
+    third_query = run_async(insert_query(migrated_database_url, corpus_snapshot_id))
 
     with pytest.raises(asyncpg.CheckViolationError):
         run_async(
@@ -351,16 +397,16 @@ def test_delivery_address_rules_and_uniqueness(migrated_database_url) -> None:
 
 
 def test_chunks_uniqueness_and_vector_dimension(migrated_database_url) -> None:
-    corpus_version_id = insert_corpus_version(migrated_database_url)
+    corpus_snapshot_id = insert_corpus_version(migrated_database_url)
     corpus_document_id = insert_corpus_document(
         migrated_database_url,
-        corpus_version_id,
+        corpus_snapshot_id,
     )
     clause_id = run_async(
         fetch_value(
             migrated_database_url,
-            "INSERT INTO clauses (corpus_document_id, clause_key, ordinal, text_exact, "
-            "text_for_search) VALUES ($1, '1', 0, 'Текст', 'Текст') RETURNING id",
+            "INSERT INTO clauses (corpus_document_id, clause_key, ordinal, text_exact) "
+            "VALUES ($1, '1', 0, 'Текст') RETURNING id",
             corpus_document_id,
         )
     )
@@ -412,14 +458,14 @@ def test_chunks_uniqueness_and_vector_dimension(migrated_database_url) -> None:
 
 
 def test_corpus_documents_uniqueness_and_snapshot_status(migrated_database_url) -> None:
-    corpus_version_id = insert_corpus_version(
+    corpus_snapshot_id = insert_corpus_version(
         migrated_database_url,
         status="building",
         fingerprint="fp",
     )
-    insert_corpus_document(migrated_database_url, corpus_version_id, document_key="doc")
+    insert_corpus_document(migrated_database_url, corpus_snapshot_id, document_key="doc")
     with pytest.raises(asyncpg.UniqueViolationError):
-        insert_corpus_document(migrated_database_url, corpus_version_id, document_key="doc")
+        insert_corpus_document(migrated_database_url, corpus_snapshot_id, document_key="doc")
 
     with pytest.raises(asyncpg.CheckViolationError):
         insert_corpus_version(
@@ -430,8 +476,8 @@ def test_corpus_documents_uniqueness_and_snapshot_status(migrated_database_url) 
 
 
 def test_answer_outcome_constraint(migrated_database_url) -> None:
-    corpus_version_id = insert_corpus_version(migrated_database_url)
-    query_id = run_async(insert_query(migrated_database_url, corpus_version_id))
+    corpus_snapshot_id = insert_corpus_version(migrated_database_url)
+    query_id = run_async(insert_query(migrated_database_url, corpus_snapshot_id))
 
     with pytest.raises(asyncpg.CheckViolationError):
         run_async(

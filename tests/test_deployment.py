@@ -73,8 +73,9 @@ def test_compose_bind_mounts_and_model_isolation() -> None:
         volumes = services[name].get("volumes") or []
         assert all("qwen3-embedding" not in mount for mount in volumes)
     for name in ("dagster-daemon", "dagster-webserver"):
-        assert "./data/documents:/app/data/documents:ro" in services[name]["volumes"]
-        assert "./data/sources.yaml:/app/data/sources.yaml:ro" in services[name]["volumes"]
+        assert "./data:/app/data:ro" in services[name]["volumes"]
+        assert "./data/documents:/app/data/documents:ro" not in services[name]["volumes"]
+        assert "./data/sources.yaml:/app/data/sources.yaml:ro" not in services[name]["volumes"]
         assert "artifacts:/app/artifacts" in services[name]["volumes"]
     assert not services["migrate"].get("volumes")
 
@@ -149,6 +150,10 @@ def test_compose_healthchecks_and_startup_order() -> None:
         == "service_completed_successfully"
     )
     assert (
+        services["dagster-daemon"]["depends_on"]["dagster-webserver"]["condition"]
+        == "service_healthy"
+    )
+    assert (
         services["dagster-webserver"]["depends_on"]["migrate"]["condition"]
         == "service_completed_successfully"
     )
@@ -183,6 +188,8 @@ def test_compose_exposes_only_localhost_operator_interfaces() -> None:
 def test_dockerfile_and_monitoring_assets() -> None:
     dockerfile = (PROJECT_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM python:3.12.3-slim-bookworm" in dockerfile
+    assert "ghcr.io" not in dockerfile
+    assert "uv==0.13.16" in dockerfile
     assert "COPY prompts ./prompts" in dockerfile
     assert "COPY src ./src" in dockerfile
     assert "COPY docker/dagster/dagster.yaml" in dockerfile

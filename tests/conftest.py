@@ -37,7 +37,7 @@ TRUNCATE_SQL = text(
         clauses,
         clause_chunks,
         clause_embeddings,
-        corpus_versions,
+        corpus_snapshots,
         corpus_documents,
         corpus_state
     CASCADE
@@ -118,9 +118,9 @@ def session_factory(api_app):
 
 @pytest.fixture
 async def bot_env(api_app, session_factory, client):
-    from tests.rag_helpers import ensure_corpus_version
+    from tests.rag_helpers import ensure_corpus_snapshot
 
-    await ensure_corpus_version(session_factory)
+    await ensure_corpus_snapshot(session_factory)
     api_http = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=api_app),
         base_url="http://test",

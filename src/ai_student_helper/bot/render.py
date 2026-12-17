@@ -37,7 +37,7 @@ def truncate_title(title: str, limit: int = MAX_TITLE_LENGTH) -> str:
 
 
 def _choose_source_url(citation: dict[str, Any]) -> str:
-    url = citation.get("anchor_url") or citation.get("official_url")
+    url = citation.get("official_url")
     if not isinstance(url, str) or not url:
         raise ValueError("Источник без URL")
     split = urlsplit(url)
@@ -54,13 +54,6 @@ def _source_caption(citation: dict[str, Any]) -> str:
     clause_ref = citation.get("clause_ref")
     if isinstance(clause_ref, str) and clause_ref.strip():
         parts.append(clause_ref)
-    page_from = citation.get("page_from")
-    if page_from is not None:
-        page_to = citation.get("page_to")
-        if page_to is not None and page_to != page_from:
-            parts.append(f"стр. {page_from}–{page_to}")
-        else:
-            parts.append(f"стр. {page_from}")
     return ", ".join(parts)
 
 

@@ -1,5 +1,6 @@
 import hashlib
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -62,6 +63,12 @@ class _CachedCounter:
         return (await self.counts([text]))[0]
 
 
+def normalize_text(text: str) -> str:
+    """Привести текст к единому виду для эмбеддингов и подсчёта токенов."""
+
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
 def context_header(
     *,
     document_title: str,
@@ -70,16 +77,17 @@ def context_header(
 ) -> str:
     """Собрать контекстный заголовок chunk по правилам раздела 7.2."""
 
-    parts = [document_title.strip()]
+    parts = [normalize_text(document_title)]
     if section_path and section_path.strip():
-        parts.append(section_path.strip())
+        parts.append(normalize_text(section_path))
     if clause_ref and clause_ref.strip():
-        parts.append(clause_ref.strip())
+        parts.append(normalize_text(clause_ref))
     return " | ".join(part for part in parts if part)
 
 
 def _embedding_text(header: str, fragment: str) -> str:
-    return f"{header}\n{fragment}" if header else fragment
+    normalized = normalize_text(fragment)
+    return f"{header}\n{normalized}" if header else normalized
 
 
 def _hash_text(text: str) -> str:

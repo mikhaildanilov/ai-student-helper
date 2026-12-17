@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from ai_student_helper.config import Settings
 from ai_student_helper.corpus import assets as assets_module
-from ai_student_helper.corpus import definitions as definitions_module
+from ai_student_helper.corpus import jobs as jobs_module
 from ai_student_helper.corpus.assets import run_corpus_build
 from ai_student_helper.db.models import (
     Answer,
@@ -19,8 +19,8 @@ from ai_student_helper.db.models import (
     ClauseChunk,
     ClauseEmbedding,
     CorpusDocument,
+    CorpusSnapshot,
     CorpusState,
-    CorpusVersion,
     Query,
     QueryAttempt,
     RetrievalCandidate,
@@ -40,7 +40,7 @@ from tests.rag_helpers import (
     chat_user_payload,
     create_ready_inline_query,
     create_ready_private_query,
-    ensure_corpus_version,
+    ensure_corpus_snapshot,
     interpretation_json,
     make_vector,
     set_rag_config,
@@ -164,8 +164,8 @@ async def test_corpus_snapshot_and_old_chunker_remain_available(
         validation_cases_path=tmp_path / "missing.yaml",
     )
     assert first.published is True
-    assert first.corpus_version_id is not None
-    old_corpus_id = first.corpus_version_id
+    assert first.corpus_snapshot_id is not None
+    old_corpus_id = first.corpus_snapshot_id
 
     old_query = await create_ready_private_query(
         client,
@@ -191,8 +191,8 @@ async def test_corpus_snapshot_and_old_chunker_remain_available(
         validation_cases_path=tmp_path / "missing.yaml",
     )
     assert second.published is True, second.validation_report["errors"]
-    assert second.corpus_version_id is not None
-    assert second.corpus_version_id != old_corpus_id
+    assert second.corpus_snapshot_id is not None
+    assert second.corpus_snapshot_id != old_corpus_id
 
     old_fake = FakeGigaChatClient(
         chat_responses=[
@@ -214,7 +214,7 @@ async def test_corpus_snapshot_and_old_chunker_remain_available(
     assert old_citations[0].quote == old_body
     old_run = await fetch_run(session_factory, old_query)
     assert old_run is not None and old_run.chunker_version == "v1"
-    assert old_run.applied_filters["corpus_version_id"] == str(old_corpus_id)
+    assert old_run.applied_filters["corpus_snapshot_id"] == str(old_corpus_id)
 
     new_query = await create_ready_private_query(
         client,
@@ -242,18 +242,18 @@ async def test_corpus_snapshot_and_old_chunker_remain_available(
     assert new_citations[0].quote == new_body
     new_run = await fetch_run(session_factory, new_query)
     assert new_run is not None and new_run.chunker_version == "v1"
-    assert new_run.applied_filters["corpus_version_id"] == str(second.corpus_version_id)
+    assert new_run.applied_filters["corpus_snapshot_id"] == str(second.corpus_snapshot_id)
 
     async with session_factory() as session:
-        old_corpus = await session.get(CorpusVersion, old_corpus_id)
-        new_corpus = await session.get(CorpusVersion, second.corpus_version_id)
+        old_corpus = await session.get(CorpusSnapshot, old_corpus_id)
+        new_corpus = await session.get(CorpusSnapshot, second.corpus_snapshot_id)
         state = await session.scalar(select(CorpusState).where(CorpusState.scope == "production"))
         old_query_row = await session.get(Query, old_query)
         new_query_row = await session.get(Query, new_query)
         old_corpus_docs = list(
             (
                 await session.scalars(
-                    select(CorpusDocument).where(CorpusDocument.corpus_version_id == old_corpus_id)
+                    select(CorpusDocument).where(CorpusDocument.corpus_snapshot_id == old_corpus_id)
                 )
             ).all()
         )
@@ -261,7 +261,7 @@ async def test_corpus_snapshot_and_old_chunker_remain_available(
             (
                 await session.scalars(
                     select(CorpusDocument).where(
-                        CorpusDocument.corpus_version_id == second.corpus_version_id
+                        CorpusDocument.corpus_snapshot_id == second.corpus_snapshot_id
                     )
                 )
             ).all()
@@ -270,10 +270,10 @@ async def test_corpus_snapshot_and_old_chunker_remain_available(
         new_cited_clause = await session.get(Clause, new_citations[0].clause_id)
     assert old_corpus is not None and old_corpus.status == "archived"
     assert new_corpus is not None and new_corpus.status == "active"
-    assert state is not None and state.active_corpus_version_id == second.corpus_version_id
-    assert old_query_row is not None and old_query_row.corpus_version_id == old_corpus_id
+    assert state is not None and state.active_corpus_snapshot_id == second.corpus_snapshot_id
+    assert old_query_row is not None and old_query_row.corpus_snapshot_id == old_corpus_id
     assert new_query_row is not None
-    assert new_query_row.corpus_version_id == second.corpus_version_id
+    assert new_query_row.corpus_snapshot_id == second.corpus_snapshot_id
     assert len(old_corpus_docs) == 1
     assert len(new_corpus_docs) == 1
     assert old_corpus_docs[0].document_key == "old"
@@ -441,11 +441,11 @@ async def test_embedding_model_change_rebuilds_and_preserves_old_answer(
         validation_cases_path=tmp_path / "missing.yaml",
     )
     assert second.published is True
-    assert second.corpus_version_id is not None
+    assert second.corpus_snapshot_id is not None
 
     async with session_factory() as session:
-        old_corpus = await session.get(CorpusVersion, first.corpus_version_id)
-        new_corpus = await session.get(CorpusVersion, second.corpus_version_id)
+        old_corpus = await session.get(CorpusSnapshot, first.corpus_snapshot_id)
+        new_corpus = await session.get(CorpusSnapshot, second.corpus_snapshot_id)
         state = await session.scalar(select(CorpusState).where(CorpusState.scope == "production"))
         stored_answer = await session.get(Answer, answer.id)
         stored_citation = await session.get(AnswerCitation, citations[0].id)
@@ -455,13 +455,13 @@ async def test_embedding_model_change_rebuilds_and_preserves_old_answer(
     assert old_corpus is not None and old_corpus.status == "archived"
     assert old_corpus.embedding_model_id == old_embedding.model_id
     assert new_corpus is not None and new_corpus.embedding_model_id == new_model_id
-    assert state is not None and state.active_corpus_version_id == second.corpus_version_id
+    assert state is not None and state.active_corpus_snapshot_id == second.corpus_snapshot_id
     assert stored_answer is not None
     assert stored_citation is not None and stored_citation.clause_id == old_clause_id
     assert embedding_models == {old_embedding.model_id, new_model_id}
 
 
-async def test_dagster_asset_builds_corpus_without_gigachat_env(
+async def test_dagster_job_builds_corpus_without_gigachat_env(
     session_factory,
     tmp_path: Path,
     monkeypatch,
@@ -496,9 +496,9 @@ async def test_dagster_asset_builds_corpus_without_gigachat_env(
             self.metadata = metadata
 
     monkeypatch.setattr(assets_module, "OnnxEmbeddingModel", StubEmbeddingModel)
-    monkeypatch.setattr(definitions_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(jobs_module, "get_settings", lambda: settings)
     context = FakeContext()
-    decorated = definitions_module.corpus_build_asset.op.compute_fn.decorated_fn
+    decorated = jobs_module.build_corpus_snapshot.compute_fn.decorated_fn
 
     await asyncio.to_thread(decorated, context)
 
@@ -506,18 +506,18 @@ async def test_dagster_asset_builds_corpus_without_gigachat_env(
     assert context.metadata["published"] is True
     assert [key for key in os.environ if key.startswith("GIGACHAT_")] == []
     async with session_factory() as session:
-        corpus = await session.scalar(select(CorpusVersion))
+        corpus = await session.scalar(select(CorpusSnapshot))
         state = await session.scalar(select(CorpusState).where(CorpusState.scope == "production"))
     assert corpus is not None and corpus.status == "active"
     assert corpus.dagster_run_id == "dagster-run-no-gigachat"
-    assert state is not None and state.active_corpus_version_id == corpus.id
+    assert state is not None and state.active_corpus_snapshot_id == corpus.id
 
 
 async def test_worker_redelivery_after_save_before_ack_does_not_duplicate_answer(
     client,
     session_factory,
 ) -> None:
-    await ensure_corpus_version(session_factory)
+    await ensure_corpus_snapshot(session_factory)
     query_id = await create_ready_private_query(client)
     calls: list[uuid.UUID] = []
 
@@ -581,7 +581,7 @@ async def test_same_clarification_uses_private_history_only(
     client,
     session_factory,
 ) -> None:
-    await ensure_corpus_version(session_factory)
+    await ensure_corpus_snapshot(session_factory)
     first_query = await create_ready_private_query(
         client,
         text="Первый вопрос",
@@ -648,7 +648,7 @@ async def test_middle_chunk_is_retrieved_and_cited_by_full_clause(
     client,
     session_factory,
 ) -> None:
-    corpus_id = await ensure_corpus_version(session_factory)
+    corpus_id = await ensure_corpus_snapshot(session_factory)
     first_part = "Первая часть содержит общие правила."
     middle_part = "Пересдачу можно перенести при наличии заявления."
     last_part = "Последняя часть описывает сроки."
@@ -658,7 +658,7 @@ async def test_middle_chunk_is_retrieved_and_cited_by_full_clause(
     last_start = middle_end + 1
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[
             ClauseSpec(
                 text=clause_text,

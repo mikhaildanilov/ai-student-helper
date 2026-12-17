@@ -82,7 +82,6 @@ def manifest_entry() -> dict[str, Any]:
         "issuer": "Учебный отдел",
         "source_path": "doc/doc.docx",
         "official_url": "https://example.edu/document",
-        "parser_key": "docx",
     }
 
 
@@ -339,6 +338,23 @@ async def test_claiming_expired_lease_records_failed_attempt(
             {"result": "failed", "error_code": "LEASE_EXPIRED"},
         )
         == before_expired + 1
+    )
+
+
+def test_query_too_long_uses_bounded_error_label() -> None:
+    before = metric_value(
+        "rag_attempts_total",
+        {"result": "failed", "error_code": "QUERY_TOO_LONG"},
+    )
+
+    record_rag_attempt("failed", "QUERY_TOO_LONG")
+
+    assert (
+        metric_value(
+            "rag_attempts_total",
+            {"result": "failed", "error_code": "QUERY_TOO_LONG"},
+        )
+        == before + 1
     )
 
 

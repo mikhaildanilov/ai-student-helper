@@ -23,7 +23,6 @@ class ManifestEntry:
     issuer: str | None
     source_location: str
     official_url: str
-    parser_key: str
 
 
 def _optional_text(raw: dict[str, Any], field: str) -> str | None:
@@ -69,9 +68,6 @@ def _manifest_entry(raw: Any, *, documents_dir: Path) -> ManifestEntry:
         raise ManifestError("INVALID_SOURCE_PATH", "Некорректный source_path")
     if not resolved.is_file():
         raise ManifestError("SOURCE_FILE_MISSING", "Файл источника не найден")
-    parser_key = raw.get("parser_key", "docx")
-    if parser_key != "docx":
-        raise ManifestError("UNSUPPORTED_PARSER", "Поддерживается только parser_key=docx")
     return ManifestEntry(
         document_key=document_key.strip(),
         title=title.strip(),
@@ -79,7 +75,6 @@ def _manifest_entry(raw: Any, *, documents_dir: Path) -> ManifestEntry:
         issuer=_optional_text(raw, "issuer"),
         source_location=relative_path.as_posix(),
         official_url=_validate_url(raw.get("official_url")),
-        parser_key=parser_key,
     )
 
 

@@ -147,7 +147,7 @@ def test_configure_roles_grants_minimal_privileges(tmp_path: Path) -> None:
             ("dagster", "clauses", "INSERT"),
             ("dagster", "clause_chunks", "INSERT"),
             ("dagster", "clause_embeddings", "INSERT"),
-            ("dagster", "corpus_versions", "UPDATE"),
+            ("dagster", "corpus_snapshots", "UPDATE"),
             ("dagster", "corpus_documents", "INSERT"),
             ("dagster", "corpus_state", "UPDATE"),
         ]

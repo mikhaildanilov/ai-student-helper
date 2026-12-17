@@ -343,8 +343,7 @@ docker/
    - одноразовый job миграций.
 3. Настроить тома для PostgreSQL, RabbitMQ и `artifacts`.
 4. Настроить bind mount:
-   - `./data/documents:/app/data/documents:ro`;
-   - `./data/sources.yaml:/app/data/sources.yaml:ro`;
+   - `./data:/app/data:ro` — весь каталог с `documents/` и `sources.yaml` целиком, чтобы изменения и атомарная замена файлов были видны без пересоздания контейнера;
    - каталог модели Qwen только для чтения в `rag-worker` и `dagster`.
 5. Настроить отдельные роли PostgreSQL из раздела 11:
    - `api`, `publisher`, `worker`, `dagster`, `grafana_read`.

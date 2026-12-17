@@ -189,9 +189,9 @@ class Query(Base):
     context_before_seq: Mapped[int | None] = mapped_column(Integer)
     idempotency_key: Mapped[str] = mapped_column(Text, nullable=False)
     request_hash: Mapped[str] = mapped_column(Text, nullable=False)
-    corpus_version_id: Mapped[uuid.UUID] = mapped_column(
+    corpus_snapshot_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("corpus_versions.id", name="fk_queries_corpus_version_id"),
+        ForeignKey("corpus_snapshots.id", name="fk_queries_corpus_snapshot_id"),
         nullable=False,
     )
     rag_config_id: Mapped[uuid.UUID] = mapped_column(
@@ -477,7 +477,6 @@ class RetrievalRun(Base):
     __tablename__ = "retrieval_runs"
     __table_args__ = (
         UniqueConstraint("query_attempt_id", name="uq_retrieval_runs_query_attempt_id"),
-        CheckConstraint("search_token_count >= 0", name="ck_retrieval_runs_token_count"),
         CheckConstraint("chunk_top_k > 0", name="ck_retrieval_runs_chunk_top_k"),
         CheckConstraint("top_k > 0", name="ck_retrieval_runs_top_k"),
     )
@@ -489,9 +488,6 @@ class RetrievalRun(Base):
         nullable=False,
     )
     search_text: Mapped[str] = mapped_column(Text, nullable=False)
-    original_search_text: Mapped[str] = mapped_column(Text, nullable=False)
-    rephrased: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    search_token_count: Mapped[int] = mapped_column(Integer, nullable=False)
     strategy: Mapped[str] = mapped_column(Text, nullable=False)
     chunk_top_k: Mapped[int] = mapped_column(Integer, nullable=False)
     top_k: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -647,12 +643,8 @@ class Clause(Base):
     clause_key: Mapped[str] = mapped_column(Text, nullable=False)
     clause_ref: Mapped[str | None] = mapped_column(Text)
     section_path: Mapped[str | None] = mapped_column(Text)
-    page_from: Mapped[int | None] = mapped_column(Integer)
-    page_to: Mapped[int | None] = mapped_column(Integer)
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     text_exact: Mapped[str] = mapped_column(Text, nullable=False)
-    text_for_search: Mapped[str] = mapped_column(Text, nullable=False)
-    anchor_url: Mapped[str | None] = mapped_column(Text)
 
 
 class ClauseChunk(Base):
@@ -708,29 +700,29 @@ class ClauseEmbedding(Base):
     created_at: Mapped[datetime] = created_at_column()
 
 
-class CorpusVersion(Base):
-    __tablename__ = "corpus_versions"
+class CorpusSnapshot(Base):
+    __tablename__ = "corpus_snapshots"
     __table_args__ = (
-        UniqueConstraint("version_label", name="uq_corpus_versions_version_label"),
+        UniqueConstraint("snapshot_label", name="uq_corpus_snapshots_snapshot_label"),
         CheckConstraint(
             f"status IN ({enum_values(CorpusStatus)})",
-            name="ck_corpus_versions_status",
+            name="ck_corpus_snapshots_status",
         ),
-        CheckConstraint("chunk_target_tokens > 0", name="ck_corpus_versions_target_tokens"),
-        CheckConstraint("chunk_max_tokens > 0", name="ck_corpus_versions_max_tokens"),
-        CheckConstraint("chunk_overlap_tokens >= 0", name="ck_corpus_versions_overlap_tokens"),
+        CheckConstraint("chunk_target_tokens > 0", name="ck_corpus_snapshots_target_tokens"),
+        CheckConstraint("chunk_max_tokens > 0", name="ck_corpus_snapshots_max_tokens"),
+        CheckConstraint("chunk_overlap_tokens >= 0", name="ck_corpus_snapshots_overlap_tokens"),
         CheckConstraint(
             "chunk_overlap_tokens < chunk_target_tokens",
-            name="ck_corpus_versions_overlap_target",
+            name="ck_corpus_snapshots_overlap_target",
         ),
         CheckConstraint(
             "chunk_target_tokens <= chunk_max_tokens",
-            name="ck_corpus_versions_target_max",
+            name="ck_corpus_snapshots_target_max",
         ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
-    version_label: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot_label: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,
@@ -773,19 +765,19 @@ class CorpusDocument(Base):
     __tablename__ = "corpus_documents"
     __table_args__ = (
         UniqueConstraint(
-            "corpus_version_id",
+            "corpus_snapshot_id",
             "document_key",
-            name="uq_corpus_documents_corpus_version_document_key",
+            name="uq_corpus_documents_corpus_snapshot_document_key",
         ),
         ForeignKeyConstraint(
-            ["corpus_version_id"],
-            ["corpus_versions.id"],
-            name="fk_corpus_documents_corpus_version_id",
+            ["corpus_snapshot_id"],
+            ["corpus_snapshots.id"],
+            name="fk_corpus_documents_corpus_snapshot_id",
         ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
-    corpus_version_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    corpus_snapshot_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     document_key: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     document_type: Mapped[str | None] = mapped_column(Text)
@@ -807,9 +799,9 @@ class CorpusState(Base):
     __table_args__ = (CheckConstraint("scope = 'production'", name="ck_corpus_state_scope"),)
 
     scope: Mapped[str] = mapped_column(Text, primary_key=True, server_default=text("'production'"))
-    active_corpus_version_id: Mapped[uuid.UUID] = mapped_column(
+    active_corpus_snapshot_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("corpus_versions.id", name="fk_corpus_state_active_corpus_version_id"),
+        ForeignKey("corpus_snapshots.id", name="fk_corpus_state_active_corpus_snapshot_id"),
         nullable=False,
     )
     updated_at: Mapped[datetime] = created_at_column()

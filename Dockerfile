@@ -1,7 +1,5 @@
-FROM ghcr.io/astral-sh/uv:0.13.16 AS uv-bin
-
 FROM python:3.12.3-slim-bookworm AS builder
-COPY --from=uv-bin /uv /uvx /bin/
+RUN python -m pip install --no-cache-dir uv==0.13.16
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     PYTHONDONTWRITEBYTECODE=1

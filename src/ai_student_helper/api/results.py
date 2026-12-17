@@ -46,10 +46,8 @@ async def load_public_citations(
                 "claim_position": claim_position,
                 "document_title": document.title,
                 "clause_ref": clause.clause_ref,
-                "page_from": clause.page_from,
                 "quote": citation.quote,
                 "official_url": document.official_url,
-                "anchor_url": clause.anchor_url,
             }
         )
     return citations

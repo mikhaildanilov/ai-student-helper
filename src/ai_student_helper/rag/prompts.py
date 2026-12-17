@@ -9,7 +9,6 @@ class PromptConfigurationError(Exception):
 @dataclass(frozen=True)
 class PromptSet:
     query_interpret: str
-    query_rephrase: str
     answer_generate: str
     answer_repair: str
 
@@ -19,7 +18,6 @@ def load_prompts(prompts_dir: Path, version: str) -> PromptSet:
 
     files = {
         "query_interpret": f"query_interpret.{version}.md",
-        "query_rephrase": f"query_rephrase.{version}.md",
         "answer_generate": f"answer_generate.{version}.md",
         "answer_repair": f"answer_repair.{version}.md",
     }

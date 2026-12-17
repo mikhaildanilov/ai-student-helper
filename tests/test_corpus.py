@@ -29,8 +29,8 @@ from ai_student_helper.db.models import (
     ClauseChunk,
     ClauseEmbedding,
     CorpusDocument,
+    CorpusSnapshot,
     CorpusState,
-    CorpusVersion,
 )
 from ai_student_helper.rag.chunking import ChunkerParams, chunk_clause
 from ai_student_helper.rag.client import ModelPermanentError
@@ -99,7 +99,6 @@ def manifest_entry(
         "issuer": issuer,
         "source_path": source_path,
         "official_url": official_url,
-        "parser_key": "docx",
     }
 
 
@@ -108,10 +107,14 @@ async def fetch_corpus_state(session_factory) -> CorpusState | None:
         return await session.scalar(select(CorpusState).where(CorpusState.scope == "production"))
 
 
-async def fetch_corpus_versions(session_factory) -> list[CorpusVersion]:
+async def fetch_corpus_snapshots(session_factory) -> list[CorpusSnapshot]:
     async with session_factory() as session:
         return list(
-            (await session.scalars(select(CorpusVersion).order_by(CorpusVersion.created_at))).all()
+            (
+                await session.scalars(
+                    select(CorpusSnapshot).order_by(CorpusSnapshot.created_at)
+                )
+            ).all()
         )
 
 
@@ -124,9 +127,9 @@ async def create_building_corpus(
     async with session_factory() as session:
         async with session.begin():
             session.add(
-                CorpusVersion(
+                CorpusSnapshot(
                     id=corpus_id,
-                    version_label=f"building-{corpus_id.hex[:8]}",
+                    snapshot_label=f"building-{corpus_id.hex[:8]}",
                     status="building",
                     fingerprint="fp",
                     embedding_model_id=DEFAULT_EMBEDDING_MODEL,
@@ -164,9 +167,6 @@ def test_parser_extracts_all_document_examples() -> None:
         keys = [clause.clause_key for clause in parsed.clauses]
         assert len(keys) == len(set(keys))
         assert all(clause.text_exact.strip() for clause in parsed.clauses)
-        assert all(
-            clause.text_for_search == clause.text_for_search.lower() for clause in parsed.clauses
-        )
     first = parse_docx(root / "Приложение 1..docx")
     assert any(clause.clause_ref == "п. 2.1" for clause in first.clauses)
     assert any(
@@ -248,6 +248,34 @@ async def test_chunker_whole_clause_and_headers() -> None:
     assert chunk.embedding_text.startswith("Правила перевода | Раздел 1 | п. 4.3\n")
     assert chunk.embedding_text.endswith("Пересдачу можно перенести при наличии справки.")
     assert chunk.token_count <= 60
+
+
+async def test_chunker_normalizes_embedding_text_without_changing_offsets() -> None:
+    async def count_tokens(texts: list[str]) -> list[int]:
+        return [max(1, len(value.split())) for value in texts]
+
+    text_exact = "Пересдачу\u00a0можно   перенести.\n\nПри наличии справки."
+    chunks = await chunk_clause(
+        text_exact=text_exact,
+        document_title="Правила перевода",
+        section_path="Раздел 1",
+        clause_ref="п. 4.3",
+        params=ChunkerParams(
+            chunk_target_tokens=50,
+            chunk_max_tokens=60,
+            chunk_overlap_tokens=10,
+            embedding_max_input_tokens=100,
+        ),
+        count_tokens=count_tokens,
+    )
+
+    assert len(chunks) == 1
+    chunk = chunks[0]
+    assert chunk.char_start == 0
+    assert chunk.char_end == len(text_exact)
+    assert "\u00a0" not in chunk.embedding_text
+    assert "  " not in chunk.embedding_text
+    assert "Пересдачу можно перенести. При наличии справки." in chunk.embedding_text
 
 
 async def test_chunker_splits_long_text_with_overlap_and_coverage() -> None:
@@ -428,11 +456,11 @@ async def test_corpus_build_publish_unchanged_and_archive(
 
     assert first.status == "active"
     assert first.published is True
-    assert first.corpus_version_id is not None
+    assert first.corpus_snapshot_id is not None
     state = await fetch_corpus_state(session_factory)
-    assert state is not None and state.active_corpus_version_id == first.corpus_version_id
+    assert state is not None and state.active_corpus_snapshot_id == first.corpus_snapshot_id
     async with session_factory() as session:
-        corpus = await session.get(CorpusVersion, first.corpus_version_id)
+        corpus = await session.get(CorpusSnapshot, first.corpus_snapshot_id)
         documents = list((await session.scalars(select(CorpusDocument))).all())
         clauses = list((await session.scalars(select(Clause))).all())
         chunks = list((await session.scalars(select(ClauseChunk))).all())
@@ -462,8 +490,8 @@ async def test_corpus_build_publish_unchanged_and_archive(
     assert second.no_changes is True
     assert second.status == "unchanged"
     assert second.published is False
-    assert second.corpus_version_id == first.corpus_version_id
-    assert len(await fetch_corpus_versions(session_factory)) == 1
+    assert second.corpus_snapshot_id == first.corpus_snapshot_id
+    assert len(await fetch_corpus_snapshots(session_factory)) == 1
 
     write_docx(
         second_path,
@@ -479,16 +507,16 @@ async def test_corpus_build_publish_unchanged_and_archive(
     )
     assert third.status == "active"
     assert third.published is True
-    assert third.corpus_version_id is not None
-    assert third.corpus_version_id != first.corpus_version_id
+    assert third.corpus_snapshot_id is not None
+    assert third.corpus_snapshot_id != first.corpus_snapshot_id
     async with session_factory() as session:
-        old_corpus = await session.get(CorpusVersion, first.corpus_version_id)
-        new_corpus = await session.get(CorpusVersion, third.corpus_version_id)
+        old_corpus = await session.get(CorpusSnapshot, first.corpus_snapshot_id)
+        new_corpus = await session.get(CorpusSnapshot, third.corpus_snapshot_id)
         old_documents = list(
             (
                 await session.scalars(
                     select(CorpusDocument).where(
-                        CorpusDocument.corpus_version_id == first.corpus_version_id
+                        CorpusDocument.corpus_snapshot_id == first.corpus_snapshot_id
                     )
                 )
             ).all()
@@ -497,7 +525,7 @@ async def test_corpus_build_publish_unchanged_and_archive(
             (
                 await session.scalars(
                     select(CorpusDocument).where(
-                        CorpusDocument.corpus_version_id == third.corpus_version_id
+                        CorpusDocument.corpus_snapshot_id == third.corpus_snapshot_id
                     )
                 )
             ).all()
@@ -532,7 +560,7 @@ async def test_corpus_build_publish_unchanged_and_archive(
             (
                 await session.scalars(
                     select(CorpusDocument).where(
-                        CorpusDocument.corpus_version_id == transfer_removed.corpus_version_id
+                        CorpusDocument.corpus_snapshot_id == transfer_removed.corpus_snapshot_id
                     )
                 )
             ).all()
@@ -540,14 +568,14 @@ async def test_corpus_build_publish_unchanged_and_archive(
     assert [document.document_key for document in removed_documents] == ["transfer"]
     async with session_factory() as session:
         archived_snapshot = await session.get(
-            CorpusVersion,
-            third.corpus_version_id,
+            CorpusSnapshot,
+            third.corpus_snapshot_id,
         )
         archived_documents = list(
             (
                 await session.scalars(
                     select(CorpusDocument).where(
-                        CorpusDocument.corpus_version_id == third.corpus_version_id
+                        CorpusDocument.corpus_snapshot_id == third.corpus_snapshot_id
                     )
                 )
             ).all()
@@ -600,18 +628,18 @@ async def test_corpus_build_adds_new_document_and_publishes_snapshot(
         validation_cases_path=tmp_path / "missing.yaml",
     )
     assert second.status == "active"
-    assert second.corpus_version_id != first.corpus_version_id
+    assert second.corpus_snapshot_id != first.corpus_snapshot_id
     async with session_factory() as session:
         documents = list(
             (
                 await session.scalars(
                     select(CorpusDocument).where(
-                        CorpusDocument.corpus_version_id == second.corpus_version_id
+                        CorpusDocument.corpus_snapshot_id == second.corpus_snapshot_id
                     )
                 )
             ).all()
         )
-        old_snapshot = await session.get(CorpusVersion, first.corpus_version_id)
+        old_snapshot = await session.get(CorpusSnapshot, first.corpus_snapshot_id)
     assert {document.document_key for document in documents} == {"first", "second"}
     assert old_snapshot is not None and old_snapshot.status == "archived"
 
@@ -645,10 +673,10 @@ async def test_corpus_build_embedding_limit_change_archives_previous(
         validation_cases_path=tmp_path / "missing.yaml",
     )
     assert second.status == "active"
-    assert second.corpus_version_id != first.corpus_version_id
-    versions = {item.id: item for item in await fetch_corpus_versions(session_factory)}
-    first_snapshot = versions[first.corpus_version_id]
-    second_snapshot = versions[second.corpus_version_id]
+    assert second.corpus_snapshot_id != first.corpus_snapshot_id
+    versions = {item.id: item for item in await fetch_corpus_snapshots(session_factory)}
+    first_snapshot = versions[first.corpus_snapshot_id]
+    second_snapshot = versions[second.corpus_snapshot_id]
     assert first_snapshot.status == "archived"
     assert second_snapshot.status == "active"
     assert first_snapshot.fingerprint != second_snapshot.fingerprint
@@ -674,7 +702,7 @@ async def test_corpus_build_corrupted_numbering_marks_snapshot_failed(
         validation_cases_path=tmp_path / "missing.yaml",
     )
     assert published.status == "active"
-    active_id = published.corpus_version_id
+    active_id = published.corpus_snapshot_id
 
     inject_invalid_numbering(file_path)
     failed = await run_corpus_build(
@@ -689,9 +717,9 @@ async def test_corpus_build_corrupted_numbering_marks_snapshot_failed(
     error_codes = {error["code"] for error in failed.validation_report["errors"]}
     assert "EXTRACTION_FAILED" in error_codes
     state = await fetch_corpus_state(session_factory)
-    assert state is not None and state.active_corpus_version_id == active_id
+    assert state is not None and state.active_corpus_snapshot_id == active_id
     async with session_factory() as session:
-        snapshot = await session.get(CorpusVersion, failed.corpus_version_id)
+        snapshot = await session.get(CorpusSnapshot, failed.corpus_snapshot_id)
     assert snapshot is not None
     assert snapshot.status == "failed"
     assert snapshot.validation_report is not None
@@ -725,7 +753,7 @@ async def test_corpus_build_unexpected_error_marks_snapshot_failed(
     assert failed.validation_report is not None
     assert failed.validation_report["errors"][0]["code"] == "BUILD_FAILED"
     async with session_factory() as session:
-        snapshot = await session.get(CorpusVersion, failed.corpus_version_id)
+        snapshot = await session.get(CorpusSnapshot, failed.corpus_snapshot_id)
     assert snapshot is not None
     assert snapshot.status == "failed"
     assert snapshot.validation_report == failed.validation_report
@@ -735,12 +763,11 @@ async def test_validation_rejects_invalid_urls(session_factory, tmp_path: Path) 
     corpus_id = await create_building_corpus(session_factory)
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         spec=DocumentSpec(
             clauses=[
                 ClauseSpec(
                     text="Текст",
-                    anchor_url="ftp://example.edu/anchor",
                     chunks=[ChunkSpec(0, 5, token_count=1)],
                 )
             ],
@@ -760,7 +787,7 @@ async def test_validation_rejects_invalid_urls(session_factory, tmp_path: Path) 
     )
 
     assert outcome.status == "failed"
-    assert [error.code for error in outcome.errors].count("INVALID_URL") == 2
+    assert [error.code for error in outcome.errors].count("INVALID_URL") == 1
 
 
 async def test_validation_uses_actual_chunk_token_counts(
@@ -770,7 +797,7 @@ async def test_validation_uses_actual_chunk_token_counts(
     chunk_max_corpus = await create_building_corpus(session_factory)
     await add_document(
         session_factory,
-        corpus_version_id=chunk_max_corpus,
+        corpus_snapshot_id=chunk_max_corpus,
         clauses=[
             ClauseSpec(
                 text="Текст",
@@ -795,7 +822,7 @@ async def test_validation_uses_actual_chunk_token_counts(
     model_limit_corpus = await create_building_corpus(session_factory)
     await add_document(
         session_factory,
-        corpus_version_id=model_limit_corpus,
+        corpus_snapshot_id=model_limit_corpus,
         clauses=[
             ClauseSpec(
                 text="Текст",
@@ -822,7 +849,7 @@ async def test_validation_reports_tokenizer_failure(session_factory, tmp_path: P
     corpus_id = await create_building_corpus(session_factory)
     await add_document(
         session_factory,
-        corpus_version_id=corpus_id,
+        corpus_snapshot_id=corpus_id,
         clauses=[
             ClauseSpec(
                 text="Текст",
@@ -880,13 +907,13 @@ async def test_corpus_build_chunker_and_embedding_changes_archive_previous(
         validation_cases_path=tmp_path / "missing.yaml",
     )
     assert second.status == "active"
-    assert second.corpus_version_id != first.corpus_version_id
+    assert second.corpus_snapshot_id != first.corpus_snapshot_id
     async with session_factory() as session:
         versions = set(
             (await session.scalars(select(ClauseChunk.chunker_version).distinct())).all()
         )
-        first_corpus = await session.get(CorpusVersion, first.corpus_version_id)
-        second_corpus = await session.get(CorpusVersion, second.corpus_version_id)
+        first_corpus = await session.get(CorpusSnapshot, first.corpus_snapshot_id)
+        second_corpus = await session.get(CorpusSnapshot, second.corpus_snapshot_id)
     assert versions == {"v1", "v2"}
     assert first_corpus is not None and first_corpus.status == "archived"
     assert second_corpus is not None and second_corpus.status == "active"
@@ -909,8 +936,8 @@ async def test_corpus_build_chunker_and_embedding_changes_archive_previous(
         embedding_models = set(
             (await session.scalars(select(ClauseEmbedding.embedding_model_id).distinct())).all()
         )
-        second_corpus = await session.get(CorpusVersion, second.corpus_version_id)
-        third_corpus = await session.get(CorpusVersion, third.corpus_version_id)
+        second_corpus = await session.get(CorpusSnapshot, second.corpus_snapshot_id)
+        third_corpus = await session.get(CorpusSnapshot, third.corpus_snapshot_id)
     assert embedding_models == {FakeEmbeddingModel().model_id, new_model_id}
     assert second_corpus is not None and second_corpus.status == "archived"
     assert third_corpus is not None and third_corpus.status == "active"
@@ -937,7 +964,7 @@ async def test_corpus_validation_failure_marks_snapshot_failed(
         validation_cases_path=tmp_path / "missing.yaml",
     )
     assert published.status == "active"
-    active_id = published.corpus_version_id
+    active_id = published.corpus_snapshot_id
 
     file_path.write_bytes(b"not a docx")
     failed = await run_corpus_build(
@@ -952,9 +979,9 @@ async def test_corpus_validation_failure_marks_snapshot_failed(
     error_codes = {error["code"] for error in failed.validation_report["errors"]}
     assert "EXTRACTION_FAILED" in error_codes
     state = await fetch_corpus_state(session_factory)
-    assert state is not None and state.active_corpus_version_id == active_id
+    assert state is not None and state.active_corpus_snapshot_id == active_id
     async with session_factory() as session:
-        failed_snapshot = await session.get(CorpusVersion, failed.corpus_version_id)
+        failed_snapshot = await session.get(CorpusSnapshot, failed.corpus_snapshot_id)
     assert failed_snapshot is not None and failed_snapshot.status == "failed"
 
     file_path.unlink()
@@ -970,7 +997,7 @@ async def test_corpus_validation_failure_marks_snapshot_failed(
         error["code"] == "SOURCE_FILE_MISSING" for error in missing.validation_report["errors"]
     )
     state = await fetch_corpus_state(session_factory)
-    assert state is not None and state.active_corpus_version_id == active_id
+    assert state is not None and state.active_corpus_snapshot_id == active_id
 
 
 async def test_corpus_validation_cases_pass_and_fail(
@@ -1009,7 +1036,7 @@ async def test_corpus_validation_cases_pass_and_fail(
     assert passed.status == "active"
     assert passed.validation_report is not None
     assert passed.validation_report["validation_cases"]["cases"][0]["status"] == "passed"
-    passed_active_id = passed.corpus_version_id
+    passed_active_id = passed.corpus_snapshot_id
 
     write_docx(
         file_path,
@@ -1042,7 +1069,7 @@ async def test_corpus_validation_cases_pass_and_fail(
         for error in failed.validation_report["errors"]
     )
     state = await fetch_corpus_state(session_factory)
-    assert state is not None and state.active_corpus_version_id == passed_active_id
+    assert state is not None and state.active_corpus_snapshot_id == passed_active_id
 
     cases_path.write_bytes(b"\xff\xfe\x00\x80")
     write_docx(file_path, "Документ", ["1.1. Ещё одна редакция."])
@@ -1058,6 +1085,53 @@ async def test_corpus_validation_cases_pass_and_fail(
         error["code"] == "VALIDATION_CASES_INVALID"
         for error in invalid_utf8.validation_report["errors"]
     )
+
+
+async def test_validation_case_question_is_normalized(
+    session_factory,
+    tmp_path: Path,
+) -> None:
+    corpus_id = await create_building_corpus(session_factory)
+    await add_document(
+        session_factory,
+        corpus_snapshot_id=corpus_id,
+        clauses=[
+            ClauseSpec(
+                text="Текст",
+                clause_ref="п. 1",
+                chunks=[ChunkSpec(0, 5, token_count=1)],
+            )
+        ],
+    )
+    cases_path = tmp_path / "validation_cases.yaml"
+    cases_path.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "question": "Вопрос\u00a0  с пробелами",
+                    "expected_clause_ref": "п. 1",
+                }
+            ],
+            allow_unicode=True,
+        ),
+        encoding="utf-8",
+    )
+    embedding = FakeEmbeddingModel(token_counter=lambda _: 1)
+
+    outcome = await validate_corpus_snapshot(
+        session_factory,
+        corpus_id,
+        embedding_model=embedding,
+        expected_model_id=DEFAULT_EMBEDDING_MODEL,
+        expected_artifact_sha256=DEFAULT_EMBEDDING_SHA,
+        embedding_max_input_tokens=32768,
+        validation_cases_path=cases_path,
+        extra_errors=[],
+        extra_warnings=[],
+    )
+
+    assert outcome.status == "building"
+    assert embedding.embed_calls == [["Вопрос с пробелами"]]
 
 
 async def test_publish_rejects_configuration_mismatch(
@@ -1078,7 +1152,7 @@ async def test_publish_rejects_configuration_mismatch(
         validation_cases_path=tmp_path / "missing.yaml",
     )
     assert first.status == "active"
-    active_id = first.corpus_version_id
+    active_id = first.corpus_snapshot_id
     mismatch = await run_corpus_build(
         session_factory,
         settings,
@@ -1091,7 +1165,7 @@ async def test_publish_rejects_configuration_mismatch(
         error["code"] == "CONFIGURATION_MISMATCH" for error in mismatch.validation_report["errors"]
     )
     state = await fetch_corpus_state(session_factory)
-    assert state is not None and state.active_corpus_version_id == active_id
+    assert state is not None and state.active_corpus_snapshot_id == active_id
 
 
 async def test_publish_rejects_non_building_snapshot(
@@ -1102,9 +1176,9 @@ async def test_publish_rejects_non_building_snapshot(
     async with session_factory() as session:
         async with session.begin():
             session.add(
-                CorpusVersion(
+                CorpusSnapshot(
                     id=corpus_id,
-                    version_label=f"corpus-{uuid.uuid4().hex[:8]}",
+                    snapshot_label=f"corpus-{uuid.uuid4().hex[:8]}",
                     status="failed",
                     fingerprint="fp",
                     embedding_model_id="Qwen/Qwen3-Embedding-0.6B-int8-onnx",
@@ -1140,21 +1214,23 @@ async def test_corpus_build_lock_busy(session_factory, tmp_path: Path) -> None:
             await lock_connection.commit()
 
 
-def test_dagster_definitions_contains_corpus_asset() -> None:
+def test_dagster_definitions_contains_corpus_job() -> None:
     definitions = defs
     assert definitions is not None
-    assert "corpus_build" in {asset.key.to_user_string() for asset in definitions.assets}
+    assert not definitions.assets
+    assert [job.name for job in definitions.jobs] == ["corpus_build"]
+    assert [schedule.name for schedule in definitions.schedules] == ["corpus_build_schedule"]
 
 
-def test_dagster_asset_passes_context_run_id(monkeypatch, tmp_path: Path) -> None:
-    import ai_student_helper.corpus.definitions as definitions_module
+def test_dagster_job_passes_context_run_id(monkeypatch, tmp_path: Path) -> None:
+    import ai_student_helper.corpus.jobs as jobs_module
 
     captured: dict[str, str | None] = {}
 
     async def fake_run(settings: Settings, *, dagster_run_id: str | None = None):
         captured["dagster_run_id"] = dagster_run_id
         return CorpusBuildResult(
-            corpus_version_id=None,
+            corpus_snapshot_id=None,
             status="unchanged",
             published=False,
             no_changes=True,
@@ -1170,13 +1246,13 @@ def test_dagster_asset_passes_context_run_id(monkeypatch, tmp_path: Path) -> Non
             self.metadata = metadata
 
     monkeypatch.setattr(
-        definitions_module,
+        jobs_module,
         "run_corpus_build_from_settings",
         fake_run,
     )
-    monkeypatch.setattr(definitions_module, "get_settings", lambda: make_settings(tmp_path))
+    monkeypatch.setattr(jobs_module, "get_settings", lambda: make_settings(tmp_path))
     context = FakeContext()
-    decorated = definitions_module.corpus_build_asset.op.compute_fn.decorated_fn
+    decorated = jobs_module.build_corpus_snapshot.compute_fn.decorated_fn
     decorated(context)
     assert captured["dagster_run_id"] == "dagster-context-run"
     assert context.metadata["status"] == "unchanged"

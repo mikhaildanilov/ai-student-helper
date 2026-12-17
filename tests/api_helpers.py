@@ -12,9 +12,9 @@ from ai_student_helper.db.models import (
     Clause,
     ClauseChunk,
     CorpusDocument,
+    CorpusSnapshot,
     CorpusState,
     CorpusStatus,
-    CorpusVersion,
     Delivery,
     DeliveryStatus,
     Query,
@@ -76,20 +76,20 @@ DEFAULT_EMBEDDING_SHA = "6d0ea863f78b4a84afa3c7fcba1ec341572b5e28121aef77b7092b1
 async def seed_corpus(
     session_factory: async_sessionmaker,
     *,
-    version_label: str = "corpus-2026-12-15.1",
+    snapshot_label: str = "corpus-2026-12-15.1",
     embedding_model_id: str = DEFAULT_EMBEDDING_MODEL,
     embedding_artifact_sha256: str = DEFAULT_EMBEDDING_SHA,
     status: str = CorpusStatus.ACTIVE.value,
 ) -> uuid.UUID:
     async with session_factory() as session:
         async with session.begin():
-            corpus = CorpusVersion(
+            corpus = CorpusSnapshot(
                 id=uuid.uuid4(),
-                version_label=version_label,
+                snapshot_label=snapshot_label,
                 status=status,
                 embedding_model_id=embedding_model_id,
                 embedding_artifact_sha256=embedding_artifact_sha256,
-                fingerprint=f"fingerprint-{version_label}",
+                fingerprint=f"fingerprint-{snapshot_label}",
                 chunker_version="v1",
                 chunk_target_tokens=320,
                 chunk_max_tokens=448,
@@ -101,7 +101,7 @@ async def seed_corpus(
             session.add(
                 CorpusState(
                     scope="production",
-                    active_corpus_version_id=corpus.id,
+                    active_corpus_snapshot_id=corpus.id,
                     updated_at=datetime.now(UTC),
                 )
             )
@@ -120,7 +120,6 @@ async def create_answer(
     clause_ref: str = "п. 4.3",
     document_title: str = "Правила перевода",
     official_url: str = "https://example.edu/document",
-    anchor_url: str | None = None,
 ) -> dict[str, uuid.UUID]:
     now = datetime.now(UTC)
     async with session_factory() as session:
@@ -129,7 +128,7 @@ async def create_answer(
             assert query is not None
             document = CorpusDocument(
                 id=uuid.uuid4(),
-                corpus_version_id=query.corpus_version_id,
+                corpus_snapshot_id=query.corpus_snapshot_id,
                 document_key=f"doc-{uuid.uuid4().hex}",
                 title=document_title,
                 document_type="regulation",
@@ -151,8 +150,6 @@ async def create_answer(
                 section_path="Раздел 1",
                 ordinal=0,
                 text_exact=quote,
-                text_for_search=quote.lower(),
-                anchor_url=anchor_url,
             )
             session.add(clause)
             await session.flush()

@@ -13,9 +13,9 @@ from ai_student_helper.api.errors import ApiError
 from ai_student_helper.api.results import build_completed_result
 from ai_student_helper.api.schemas import CreateQueryRequest, ReadyRequest, TelegramPrivate
 from ai_student_helper.db.models import (
+    CorpusSnapshot,
     CorpusState,
     CorpusStatus,
-    CorpusVersion,
     Delivery,
     DeliveryChannel,
     DeliveryStatus,
@@ -61,15 +61,15 @@ def _inline_message_id(query: Query) -> str | None:
     return inline_message_id or None
 
 
-async def _load_active_configuration(session: AsyncSession) -> tuple[RagConfig, CorpusVersion]:
+async def _load_active_configuration(session: AsyncSession) -> tuple[RagConfig, CorpusSnapshot]:
     rag_config = await session.scalar(
         select(RagConfig)
         .join(RagState, RagState.active_rag_config_id == RagConfig.id)
         .where(RagState.scope == "production")
     )
     corpus = await session.scalar(
-        select(CorpusVersion)
-        .join(CorpusState, CorpusState.active_corpus_version_id == CorpusVersion.id)
+        select(CorpusSnapshot)
+        .join(CorpusState, CorpusState.active_corpus_snapshot_id == CorpusSnapshot.id)
         .where(CorpusState.scope == "production")
     )
     if (
@@ -82,7 +82,7 @@ async def _load_active_configuration(session: AsyncSession) -> tuple[RagConfig, 
         raise ApiError(
             503,
             "configuration_mismatch",
-            "Конфигурация RAG не соответствует активной сборке корпуса",
+            "Конфигурация RAG не соответствует активному снимку корпуса",
         )
     return rag_config, corpus
 
@@ -135,7 +135,7 @@ async def _dialog_busy(session: AsyncSession, dialog_id: uuid.UUID) -> bool:
 
 def _created_query_response(
     query: Query,
-    corpus: CorpusVersion,
+    corpus: CorpusSnapshot,
     status_code: int,
     response: Response,
 ) -> dict[str, Any]:
@@ -143,7 +143,7 @@ def _created_query_response(
     return {
         "query_id": str(query.id),
         "status": query.status,
-        "corpus_version": corpus.version_label,
+        "corpus_snapshot": corpus.snapshot_label,
         "rag_config_id": str(query.rag_config_id),
     }
 
@@ -175,9 +175,9 @@ async def create_query(
                     "idempotency_conflict",
                     "Ключ идемпотентности уже использован с другим запросом",
                 )
-            corpus = await session.get(CorpusVersion, existing.corpus_version_id)
+            corpus = await session.get(CorpusSnapshot, existing.corpus_snapshot_id)
             if corpus is None:
-                raise RuntimeError("query has no corpus version")
+                raise RuntimeError("query has no corpus snapshot")
             return _created_query_response(existing, corpus, 200, response)
 
         rag_config, corpus = await _load_active_configuration(session)
@@ -199,7 +199,7 @@ async def create_query(
             context_before_seq=None,
             idempotency_key=idempotency_key,
             request_hash=request_hash,
-            corpus_version_id=corpus.id,
+            corpus_snapshot_id=corpus.id,
             rag_config_id=rag_config.id,
             attempt_count=0,
             max_attempts=3,
@@ -354,14 +354,14 @@ async def get_query(
     query = await session.get(Query, query_id)
     if query is None:
         raise ApiError(404, "query_not_found", "Запрос не найден")
-    corpus = await session.get(CorpusVersion, query.corpus_version_id)
+    corpus = await session.get(CorpusSnapshot, query.corpus_snapshot_id)
     if corpus is None:
-        raise RuntimeError("query has no corpus version")
+        raise RuntimeError("query has no corpus snapshot")
     result: dict[str, Any] = {
         "query_id": str(query.id),
         "mode": query.mode,
         "status": query.status,
-        "corpus_version": corpus.version_label,
+        "corpus_snapshot": corpus.snapshot_label,
         "created_at": query.created_at,
         "finished_at": query.finished_at,
     }

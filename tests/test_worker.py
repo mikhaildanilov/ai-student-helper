@@ -171,7 +171,7 @@ async def test_worker_completes_query_and_acks_once(
     assert context.embedding_model_id == DEFAULT_EMBEDDING_MODEL
     assert context.embedding_artifact_sha256 == DEFAULT_EMBEDDING_SHA
     assert context.prompt_version == "v1"
-    assert context.corpus_version_id == corpus_id
+    assert context.corpus_snapshot_id == corpus_id
     query = await get_query(session_factory, query_id)
     assert query is not None
     assert query.status == "completed"

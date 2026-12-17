@@ -28,10 +28,6 @@ class ChatCallable(Protocol):
     async def __call__(self, *, model: str, messages: list[ChatMessage]) -> str: ...
 
 
-class TokenCounter(Protocol):
-    async def __call__(self, texts: list[str]) -> list[int]: ...
-
-
 def _add_timing(timings_ms: dict[str, float] | None, stage: str, started: float) -> None:
     if timings_ms is not None:
         timings_ms[stage] = timings_ms.get(stage, 0.0) + (perf_counter() - started) * 1000
@@ -65,48 +61,6 @@ async def run_interpretation(
         return parse_interpretation(content)
     except InvalidInterpretationError as exc:
         raise GenerationFailure("INVALID_MODEL_OUTPUT") from exc
-
-
-async def rephrase_search_query(
-    chat: ChatCallable,
-    count_tokens: TokenCounter,
-    *,
-    prompt: str,
-    model: str,
-    search_query: str,
-    token_count: int,
-    max_tokens: int,
-    attempt_id: str,
-) -> tuple[str, int]:
-    """Сократить длинную поисковую формулировку с одной повторной попыткой."""
-
-    error_message: str | None = None
-    for _ in range(2):
-        payload: dict[str, object] = {
-            "attempt_id": attempt_id,
-            "search_query": search_query,
-            "token_count": token_count,
-            "max_tokens": max_tokens,
-        }
-        if error_message is not None:
-            payload["error"] = error_message
-        messages = [
-            ChatMessage(role="system", content=prompt),
-            ChatMessage(
-                role="user",
-                content=json.dumps(payload, ensure_ascii=False),
-            ),
-        ]
-        content = (await chat(model=model, messages=messages)).strip()
-        if not content:
-            error_message = "Поисковая формулировка пуста."
-            continue
-        counts = await count_tokens([content])
-        result_tokens = counts[0]
-        if result_tokens <= max_tokens:
-            return content, result_tokens
-        error_message = f"Длина формулировки {result_tokens} токенов превышает лимит {max_tokens}."
-    raise GenerationFailure("QUERY_REPHRASE_FAILED")
 
 
 def _context_fragments(context: Mapping[str, ContextElement]) -> list[dict[str, object]]:
