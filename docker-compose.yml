@@ -1,0 +1,362 @@
+name: ai-student-helper
+
+x-app-image: &app-image
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: ai-student-helper:local
+
+x-default-logging: &default-logging
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-dagster-environment: &dagster-environment
+  DATABASE_URL: "postgresql+asyncpg://dagster:${DAGSTER_DB_PASSWORD:?DAGSTER_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+  DOCUMENTS_DIR: /app/data/documents
+  SOURCES_PATH: /app/data/sources.yaml
+  ARTIFACTS_DIR: /app/artifacts
+  VALIDATION_CASES_PATH: /app/validation_cases.yaml
+  EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-Qwen/Qwen3-Embedding-0.6B-int8-onnx}
+  EMBEDDING_ONNX_MODEL_PATH: /app/models/qwen3-embedding-0.6b-int8-onnx/model.onnx
+  EMBEDDING_TOKENIZER_PATH: /app/models/qwen3-embedding-0.6b-int8-onnx/tokenizer
+  EMBEDDING_MODEL_SHA256: ${EMBEDDING_MODEL_SHA256:-}
+  EMBEDDING_MAX_INPUT_TOKENS: ${EMBEDDING_MAX_INPUT_TOKENS:-32768}
+  ONNX_EXECUTION_PROVIDER: ${ONNX_EXECUTION_PROVIDER:-CPUExecutionProvider}
+  ONNX_INTRA_OP_THREADS: ${ONNX_INTRA_OP_THREADS:-4}
+  DAGSTER_HOME: /app/dagster_home
+  DAGSTER_METRICS_PORT: "9100"
+  METRICS_HOST: 0.0.0.0
+  PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus-multiproc
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+x-dagster-volumes: &dagster-volumes
+  - ./data/documents:/app/data/documents:ro
+  - ./data/sources.yaml:/app/data/sources.yaml:ro
+  - ./models/qwen3-embedding-0.6b-int8-onnx:/app/models/qwen3-embedding-0.6b-int8-onnx:ro
+  - artifacts:/app/artifacts
+  - dagster_home:/app/dagster_home
+
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg19
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *default-logging
+
+  rabbitmq:
+    image: rabbitmq:4.4.2-management
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?RABBITMQ_USER is required}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+    logging: *default-logging
+
+  migrate:
+    <<: *app-image
+    restart: "no"
+    command: ["python", "-m", "ai_student_helper.db.bootstrap"]
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+      DAGSTER_DATABASE_URL: "postgresql+asyncpg://dagster:${DAGSTER_DB_PASSWORD:?DAGSTER_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?API_DB_PASSWORD is required}
+      PUBLISHER_DB_PASSWORD: ${PUBLISHER_DB_PASSWORD:?PUBLISHER_DB_PASSWORD is required}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?WORKER_DB_PASSWORD is required}
+      DAGSTER_DB_PASSWORD: ${DAGSTER_DB_PASSWORD:?DAGSTER_DB_PASSWORD is required}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?GRAFANA_DB_PASSWORD is required}
+      DOCUMENTS_DIR: /app/data/documents
+      SOURCES_PATH: /app/data/sources.yaml
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./data/documents:/app/data/documents:ro
+      - ./data/sources.yaml:/app/data/sources.yaml:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+
+  api:
+    <<: *app-image
+    restart: unless-stopped
+    command: ["api"]
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://api:${API_DB_PASSWORD:?API_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+      BOT_API_TOKEN: ${BOT_API_TOKEN:-}
+      OPERATOR_API_TOKEN: ${OPERATOR_API_TOKEN:-}
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    logging: *default-logging
+
+  bot:
+    <<: *app-image
+    restart: unless-stopped
+    command: ["bot"]
+    environment:
+      API_BASE_URL: http://api:8000
+      BOT_API_TOKEN: ${BOT_API_TOKEN:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      BOT_DELIVERY_POLL_INTERVAL: ${BOT_DELIVERY_POLL_INTERVAL:-2}
+      BOT_CLAIM_LIMIT: ${BOT_CLAIM_LIMIT:-10}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *default-logging
+
+  outbox-publisher:
+    <<: *app-image
+    restart: unless-stopped
+    command: ["outbox-publisher"]
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://publisher:${PUBLISHER_DB_PASSWORD:?PUBLISHER_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+      RABBITMQ_URL: "amqp://${RABBITMQ_USER:?RABBITMQ_USER is required}:${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}@rabbitmq:5672/"
+      METRICS_HOST: 0.0.0.0
+      METRICS_PORT: "9100"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    logging: *default-logging
+
+  rag-worker:
+    <<: *app-image
+    restart: unless-stopped
+    command: ["rag-worker"]
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://worker:${WORKER_DB_PASSWORD:?WORKER_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+      RABBITMQ_URL: "amqp://${RABBITMQ_USER:?RABBITMQ_USER is required}:${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}@rabbitmq:5672/"
+      GIGACHAT_CREDENTIALS: ${GIGACHAT_CREDENTIALS:-}
+      GIGACHAT_AUTHORIZATION_KEY: ${GIGACHAT_AUTHORIZATION_KEY:-}
+      GIGACHAT_CLIENT_ID: ${GIGACHAT_CLIENT_ID:-}
+      GIGACHAT_CLIENT_SECRET: ${GIGACHAT_CLIENT_SECRET:-}
+      GIGACHAT_BASE_URL: ${GIGACHAT_BASE_URL:-https://gigachat.devices.sberbank.ru/api/v1}
+      GIGACHAT_SCOPE: ${GIGACHAT_SCOPE:-GIGACHAT_API_PERS}
+      GIGACHAT_CA_BUNDLE_FILE: /app/certs/russian_trusted_root_ca.cer
+      GIGACHAT_VERIFY_SSL_CERTS: ${GIGACHAT_VERIFY_SSL_CERTS:-true}
+      EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-Qwen/Qwen3-Embedding-0.6B-int8-onnx}
+      EMBEDDING_ONNX_MODEL_PATH: /app/models/qwen3-embedding-0.6b-int8-onnx/model.onnx
+      EMBEDDING_TOKENIZER_PATH: /app/models/qwen3-embedding-0.6b-int8-onnx/tokenizer
+      EMBEDDING_MODEL_SHA256: ${EMBEDDING_MODEL_SHA256:-}
+      EMBEDDING_MAX_INPUT_TOKENS: ${EMBEDDING_MAX_INPUT_TOKENS:-32768}
+      ONNX_EXECUTION_PROVIDER: ${ONNX_EXECUTION_PROVIDER:-CPUExecutionProvider}
+      ONNX_INTRA_OP_THREADS: ${ONNX_INTRA_OP_THREADS:-4}
+      PROMPTS_DIR: /app/prompts
+      METRICS_HOST: 0.0.0.0
+      METRICS_PORT: "9100"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./models/qwen3-embedding-0.6b-int8-onnx:/app/models/qwen3-embedding-0.6b-int8-onnx:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    logging: *default-logging
+
+  dagster-daemon:
+    <<: *app-image
+    restart: unless-stopped
+    command:
+      [
+        "dagster-daemon-metrics",
+        "run",
+        "-m",
+        "ai_student_helper.corpus.definitions",
+      ]
+    environment: *dagster-environment
+    volumes: *dagster-volumes
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    logging: *default-logging
+
+  dagster-webserver:
+    <<: *app-image
+    restart: unless-stopped
+    command:
+      [
+        "dagster-webserver-metrics",
+        "-h",
+        "0.0.0.0",
+        "-p",
+        "3000",
+        "-m",
+        "ai_student_helper.corpus.definitions",
+      ]
+    environment: *dagster-environment
+    volumes: *dagster-volumes
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/server_info', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    logging: *default-logging
+
+  streamlit:
+    <<: *app-image
+    restart: unless-stopped
+    command:
+      [
+        "streamlit",
+        "run",
+        "/app/src/ai_student_helper/admin/streamlit_app.py",
+        "--server.address=0.0.0.0",
+        "--server.port=8501",
+        "--server.headless=true",
+        "--browser.gatherUsageStats=false",
+      ]
+    environment:
+      API_BASE_URL: http://api:8000
+      OPERATOR_API_TOKEN: ${OPERATOR_API_TOKEN:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    logging: *default-logging
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      outbox-publisher:
+        condition: service_healthy
+      rag-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    logging: *default-logging
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    logging: *default-logging
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  artifacts:
+  dagster_home:

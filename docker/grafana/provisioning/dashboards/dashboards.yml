@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: ai-student-helper
+    orgId: 1
+    folder: Ai Student Helper
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

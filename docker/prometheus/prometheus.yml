@@ -1,0 +1,34 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: api
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - api:8000
+
+  - job_name: outbox-publisher
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - outbox-publisher:9100
+
+  - job_name: rag-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - rag-worker:9100
+
+  - job_name: dagster-webserver
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - dagster-webserver:9100
+
+  - job_name: dagster-daemon
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - dagster-daemon:9100

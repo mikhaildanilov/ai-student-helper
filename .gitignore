@@ -1,0 +1,31 @@
+# Секреты и окружение
+.env
+.env.*
+!.env.example
+.venv/
+
+# Python и кэши
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Модели и артефакты
+models/
+artifacts/
+data/documents/*
+!data/documents/.gitkeep
+
+# Временные файлы
+.~lock.*#
+**/.~lock.*#
+.DS_Store
+.idea/
+.vscode/
+*.swp

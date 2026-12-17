@@ -1,0 +1,17 @@
+.git
+.gitignore
+.venv
+.env
+.env.*
+!.env.example
+.opencode
+opencode.jsonc
+models
+artifacts
+data
+document-examples
+tests
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
