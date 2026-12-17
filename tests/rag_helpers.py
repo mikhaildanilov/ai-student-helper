@@ -2,7 +2,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -14,9 +14,6 @@ from ai_student_helper.db.models import (
     ClauseEmbedding,
     CorpusDocument,
     CorpusVersion,
-    Document,
-    DocumentSource,
-    DocumentVersion,
     RagConfig,
     RagState,
     RetrievalRun,
@@ -59,11 +56,7 @@ class ClauseSpec:
 class DocumentSpec:
     clauses: list[ClauseSpec]
     title: str = "Правила перевода"
-    revision_label: str = "ред. от 01.09.2026"
     official_url: str = "https://example.edu/document"
-    effective_from: date | None = None
-    effective_to: date | None = None
-    is_current: bool = True
     embedding_model_id: str = DEFAULT_EMBEDDING_MODEL
     chunker_version: str = "v1"
 
@@ -71,15 +64,13 @@ class DocumentSpec:
 def interpretation_json(
     *,
     search_query: str = "перенос пересдачи",
-    time_scope: str = "current",
-    evaluation_date: str | None = None,
+    requires_historical_data: bool = False,
     clarification_question: str | None = None,
 ) -> str:
     return json.dumps(
         {
             "search_query": search_query,
-            "time_scope": time_scope,
-            "evaluation_date": evaluation_date,
+            "requires_historical_data": requires_historical_data,
             "clarification_question": clarification_question,
         },
         ensure_ascii=False,
@@ -221,56 +212,26 @@ async def add_document(
     async with session_factory() as session:
         async with session.begin():
             document_key = f"doc-{uuid.uuid4().hex}"
-            source = DocumentSource(
+            document = CorpusDocument(
                 id=uuid.uuid4(),
-                document_key=document_key,
-                name=spec.title,
-                source_kind="file",
-                source_location=f"{document_key}.docx",
-                official_url=spec.official_url,
-                revision_label=spec.revision_label,
-                parser_key="docx",
-                enabled=True,
-            )
-            session.add(source)
-            await session.flush()
-            document = Document(
-                id=uuid.uuid4(),
-                source_id=source.id,
+                corpus_version_id=corpus_version_id,
                 document_key=document_key,
                 title=spec.title,
                 document_type="regulation",
                 issuer="Учебный отдел",
+                source_location=f"{document_key}.docx",
+                official_url=spec.official_url,
+                content_hash=uuid.uuid4().hex,
+                artifact_uri=f"artifacts/{document_key}.docx",
+                extraction_status="extracted",
+                created_at=now,
             )
             session.add(document)
-            await session.flush()
-            version = DocumentVersion(
-                id=uuid.uuid4(),
-                document_id=document.id,
-                extraction_version=1,
-                revision_label=spec.revision_label,
-                effective_from=spec.effective_from,
-                effective_to=spec.effective_to,
-                fetched_at=now,
-                official_url=spec.official_url,
-                artifact_uri=f"artifacts/{document_key}.docx",
-                content_hash=uuid.uuid4().hex,
-                extraction_status="extracted",
-            )
-            session.add(version)
-            await session.flush()
-            session.add(
-                CorpusDocument(
-                    corpus_version_id=corpus_version_id,
-                    document_version_id=version.id,
-                    is_current=spec.is_current,
-                )
-            )
             await session.flush()
             for ordinal, clause_spec in enumerate(spec.clauses):
                 clause = Clause(
                     id=uuid.uuid4(),
-                    document_version_id=version.id,
+                    corpus_document_id=document.id,
                     clause_key=f"clause-{ordinal}-{uuid.uuid4().hex[:8]}",
                     clause_ref=clause_spec.clause_ref,
                     section_path=clause_spec.section_path,
@@ -314,7 +275,7 @@ async def add_document(
                         )
                     )
                     await session.flush()
-            return version.id
+            return document.id
 
 
 async def fetch_retrieval_run(
@@ -414,7 +375,8 @@ async def ensure_corpus_version(
             corpus = CorpusVersion(
                 id=uuid.uuid4(),
                 version_label=version_label,
-                status="published",
+                status="active",
+                fingerprint=f"fingerprint-{version_label}",
                 embedding_model_id=DEFAULT_EMBEDDING_MODEL,
                 embedding_artifact_sha256=DEFAULT_EMBEDDING_SHA,
                 chunker_version="v1",

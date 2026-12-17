@@ -222,7 +222,6 @@ def render_query_card(api: AdminApiClient) -> None:
             "статус": query["status"],
             "сборка": query.get("corpus_version"),
             "граница истории": query.get("context_before_seq"),
-            "as_of_date": str(query.get("as_of_date")),
         }
     )
     runs = trace.get("retrieval_runs", [])
@@ -235,8 +234,6 @@ def render_query_card(api: AdminApiClient) -> None:
                     "original_search_text": run["original_search_text"],
                     "rephrased": run["rephrased"],
                     "search_token_count": run["search_token_count"],
-                    "evaluation_date": str(run["evaluation_date"]),
-                    "time_scope": run["time_scope"],
                     "strategy": run["strategy"],
                     "chunk_top_k": run["chunk_top_k"],
                     "top_k": run["top_k"],
@@ -309,7 +306,6 @@ def render_answer_and_delivery(api: AdminApiClient) -> None:
                         "claim_position": claim["position"],
                         "clause_ref": citation["clause_ref"],
                         "document_title": citation["document_title"],
-                        "revision_label": citation["revision_label"],
                         "quote": citation["quote"],
                     }
                 )
@@ -347,27 +343,40 @@ def render_corpora(api: AdminApiClient) -> None:
         return
     st.write(
         {
-            "активная сборка": payload.get("active_corpus_version_id"),
-            "последняя проверка источников": payload.get("last_sources_checked_at"),
+            "активный снимок": payload.get("active_corpus_version_id"),
         }
     )
     for corpus in payload.get("corpora", []):
         title = (
             f"{corpus['version_label']} — {corpus['status']}"
-            f"{' (активная)' if corpus['is_active'] else ''}"
+            f"{' (активный)' if corpus['is_active'] else ''}"
         )
         with st.expander(title):
             st.json(
                 {
                     "corpus_version_id": corpus["corpus_version_id"],
+                    "fingerprint": corpus["fingerprint"],
                     "embedding_model_id": corpus["embedding_model_id"],
                     "embedding_artifact_sha256": corpus["embedding_artifact_sha256"],
                     "chunker_version": corpus["chunker_version"],
                     "created_at": corpus["created_at"],
-                    "validated_at": corpus["validated_at"],
-                    "published_at": corpus["published_at"],
+                    "activated_at": corpus["activated_at"],
                     "dagster_run_id": corpus["dagster_run_id"],
                 }
+            )
+            st.write("Документы снимка")
+            st.dataframe(
+                [
+                    {
+                        "document_key": document["document_key"],
+                        "title": document["title"],
+                        "official_url": document["official_url"],
+                        "content_hash": document["content_hash"],
+                        "extraction_status": document["extraction_status"],
+                    }
+                    for document in corpus.get("documents", [])
+                ],
+                use_container_width=True,
             )
             st.write("Отчёт валидации")
             st.json(corpus.get("validation_report"))

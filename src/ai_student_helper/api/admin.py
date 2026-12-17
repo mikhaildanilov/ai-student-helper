@@ -14,12 +14,10 @@ from ai_student_helper.db.models import (
     AnswerClaim,
     Clause,
     ClauseChunk,
+    CorpusDocument,
     CorpusState,
     CorpusVersion,
     Delivery,
-    Document,
-    DocumentSource,
-    DocumentVersion,
     Outcome,
     QueryAttempt,
     QueryMode,
@@ -70,7 +68,6 @@ def _query_admin_payload(
             if reveal_personal_data
             else _mask_identifier(query.telegram_user_id)
         ),
-        "as_of_date": query.as_of_date,
         "context_before_seq": query.context_before_seq,
         "corpus_version_id": str(query.corpus_version_id),
         "rag_config_id": str(query.rag_config_id),
@@ -222,13 +219,11 @@ async def get_query_trace(
                     RetrievalCandidate,
                     ClauseChunk,
                     Clause,
-                    DocumentVersion,
-                    Document,
+                    CorpusDocument,
                 )
                 .join(ClauseChunk, RetrievalCandidate.chunk_id == ClauseChunk.id)
                 .join(Clause, RetrievalCandidate.clause_id == Clause.id)
-                .join(DocumentVersion, Clause.document_version_id == DocumentVersion.id)
-                .join(Document, DocumentVersion.document_id == Document.id)
+                .join(CorpusDocument, Clause.corpus_document_id == CorpusDocument.id)
                 .where(RetrievalCandidate.retrieval_run_id == run.id)
                 .order_by(RetrievalCandidate.rank)
             )
@@ -251,7 +246,7 @@ async def get_query_trace(
                 "reject_reason": candidate.reject_reason,
                 "text_fragment": clause.text_exact[chunk.char_start : chunk.char_end],
             }
-            for candidate, chunk, clause, _version, document in candidate_rows
+            for candidate, chunk, clause, document in candidate_rows
         ]
         runs_payload.append(
             {
@@ -261,8 +256,6 @@ async def get_query_trace(
                 "original_search_text": run.original_search_text,
                 "rephrased": run.rephrased,
                 "search_token_count": run.search_token_count,
-                "evaluation_date": run.evaluation_date,
-                "time_scope": run.time_scope,
                 "strategy": run.strategy,
                 "chunk_top_k": run.chunk_top_k,
                 "top_k": run.top_k,
@@ -293,19 +286,17 @@ async def get_query_trace(
                     AnswerCitation,
                     AnswerClaim.position,
                     Clause,
-                    DocumentVersion,
-                    Document,
+                    CorpusDocument,
                 )
                 .join(AnswerClaim, AnswerCitation.claim_id == AnswerClaim.id)
                 .join(Clause, AnswerCitation.clause_id == Clause.id)
-                .join(DocumentVersion, Clause.document_version_id == DocumentVersion.id)
-                .join(Document, DocumentVersion.document_id == Document.id)
+                .join(CorpusDocument, Clause.corpus_document_id == CorpusDocument.id)
                 .where(AnswerCitation.answer_id == answer.id)
                 .order_by(AnswerClaim.position, AnswerCitation.position)
             )
         ).all()
         citations_by_claim: dict[uuid.UUID, list[dict[str, Any]]] = {}
-        for citation, claim_position, clause, version, document in citation_rows:
+        for citation, claim_position, clause, document in citation_rows:
             citations_by_claim.setdefault(citation.claim_id, []).append(
                 {
                     "citation_id": str(citation.id),
@@ -316,10 +307,9 @@ async def get_query_trace(
                     "chunk_id": str(citation.chunk_id) if citation.chunk_id else None,
                     "quote": citation.quote,
                     "document_title": document.title,
-                    "revision_label": version.revision_label,
                     "clause_ref": clause.clause_ref,
                     "page_from": clause.page_from,
-                    "official_url": version.official_url,
+                    "official_url": document.official_url,
                     "anchor_url": clause.anchor_url,
                 }
             )
@@ -390,7 +380,7 @@ async def list_corpora(
     _role: Annotated[Role, Depends(require_role(Role.OPERATOR_READ))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
-    """Вернуть сборки корпуса, отчёты валидации и активную сборку."""
+    """Вернуть снимки корпуса, состав документов и отчёты валидации."""
 
     corpora = list(
         (
@@ -400,29 +390,52 @@ async def list_corpora(
     active_state = await session.scalar(
         select(CorpusState).where(CorpusState.scope == "production")
     )
-    last_checked = await session.scalar(select(func.max(DocumentSource.last_checked_at)))
+    document_rows = list(
+        (
+            await session.scalars(
+                select(CorpusDocument).order_by(
+                    CorpusDocument.corpus_version_id,
+                    CorpusDocument.document_key,
+                )
+            )
+        ).all()
+    )
+    documents_by_corpus: dict[uuid.UUID, list[dict[str, Any]]] = {}
+    for document in document_rows:
+        documents_by_corpus.setdefault(document.corpus_version_id, []).append(
+            {
+                "id": str(document.id),
+                "document_key": document.document_key,
+                "title": document.title,
+                "document_type": document.document_type,
+                "issuer": document.issuer,
+                "source_location": document.source_location,
+                "official_url": document.official_url,
+                "content_hash": document.content_hash,
+                "artifact_uri": document.artifact_uri,
+                "extraction_status": document.extraction_status,
+            }
+        )
     items = [
         {
             "corpus_version_id": str(corpus.id),
             "version_label": corpus.version_label,
             "status": corpus.status,
+            "fingerprint": corpus.fingerprint,
             "embedding_model_id": corpus.embedding_model_id,
             "embedding_artifact_sha256": corpus.embedding_artifact_sha256,
             "chunker_version": corpus.chunker_version,
             "chunk_target_tokens": corpus.chunk_target_tokens,
             "chunk_max_tokens": corpus.chunk_max_tokens,
             "chunk_overlap_tokens": corpus.chunk_overlap_tokens,
-            "base_corpus_version_id": (
-                str(corpus.base_corpus_version_id) if corpus.base_corpus_version_id else None
-            ),
             "validation_report": corpus.validation_report,
             "dagster_run_id": corpus.dagster_run_id,
             "created_at": corpus.created_at,
-            "validated_at": corpus.validated_at,
-            "published_at": corpus.published_at,
+            "activated_at": corpus.activated_at,
             "is_active": (
                 active_state is not None and active_state.active_corpus_version_id == corpus.id
             ),
+            "documents": documents_by_corpus.get(corpus.id, []),
         }
         for corpus in corpora
     ]
@@ -431,5 +444,4 @@ async def list_corpora(
         "active_corpus_version_id": (
             str(active_state.active_corpus_version_id) if active_state is not None else None
         ),
-        "last_sources_checked_at": last_checked,
     }

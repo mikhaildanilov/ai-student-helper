@@ -8,8 +8,8 @@ import pytest
 from ai_student_helper.admin.streamlit_app import AdminApiClient, AdminApiClientError
 from ai_student_helper.config import Settings
 from ai_student_helper.db.models import (
+    CorpusDocument,
     CorpusVersion,
-    DocumentSource,
 )
 from ai_student_helper.rag.pipeline import RagPipelineImpl
 from ai_student_helper.worker.app import WorkerService
@@ -230,8 +230,6 @@ async def test_admin_query_trace_contains_search_answer_and_delivery(
     assert len(trace["retrieval_runs"]) == 1
     run = trace["retrieval_runs"][0]
     assert run["search_text"] == "перенос пересдачи"
-    assert run["evaluation_date"] == trace["query"]["as_of_date"]
-    assert run["time_scope"] == "current"
     assert len(run["candidates"]) == 1
     candidate = run["candidates"][0]
     assert candidate["clause_ref"] == "п. 4.3"
@@ -254,7 +252,6 @@ async def test_admin_query_trace_contains_search_answer_and_delivery(
     assert citation["quote"] == "Пересдачу можно перенести при наличии справки."
     assert citation["clause_ref"] == "п. 4.3"
     assert citation["document_title"] == "Правила перевода"
-    assert citation["revision_label"] == "ред. от 01.09.2026"
     assert citation["official_url"] == "https://example.edu/document"
     assert citation["anchor_url"] is None
     delivery = trace["delivery"]
@@ -302,31 +299,37 @@ async def test_admin_corpora_lists_reports_and_active(
     seeded_corpus,
 ) -> None:
     now = datetime.now(UTC)
+    document_id = uuid.uuid4()
     async with session_factory() as session:
         async with session.begin():
-            source = DocumentSource(
-                id=uuid.uuid4(),
-                document_key="doc",
-                name="Документ",
-                source_kind="file",
-                source_location="doc.docx",
-                parser_key="docx",
-                enabled=True,
-                last_checked_at=now,
+            session.add(
+                CorpusDocument(
+                    id=document_id,
+                    corpus_version_id=seeded_corpus,
+                    document_key="doc",
+                    title="Документ",
+                    document_type="regulation",
+                    issuer="Учебный отдел",
+                    source_location="doc.docx",
+                    official_url="https://example.edu/document",
+                    content_hash="hash",
+                    artifact_uri="artifacts/hash.docx",
+                    extraction_status="extracted",
+                    created_at=now,
+                )
             )
-            session.add(source)
             session.add(
                 CorpusVersion(
                     id=uuid.uuid4(),
-                    version_label="corpus-rejected",
-                    status="rejected",
+                    version_label="corpus-failed",
+                    status="failed",
+                    fingerprint="failed-fingerprint",
                     embedding_model_id="Qwen/Qwen3-Embedding-0.6B-int8-onnx",
                     embedding_artifact_sha256="sha",
                     chunker_version="v1",
                     chunk_target_tokens=320,
                     chunk_max_tokens=448,
                     chunk_overlap_tokens=48,
-                    base_corpus_version_id=seeded_corpus,
                     validation_report={
                         "errors": [{"code": "TEST", "message": "Ошибка"}],
                         "warnings": [],
@@ -340,13 +343,15 @@ async def test_admin_corpora_lists_reports_and_active(
     assert response.status_code == 200
     body = response.json()
     assert body["active_corpus_version_id"] == str(seeded_corpus)
-    assert body["last_sources_checked_at"] is not None
     by_label = {item["version_label"]: item for item in body["corpora"]}
-    assert by_label["corpus-rag"]["is_active"] is True
-    rejected = by_label["corpus-rejected"]
-    assert rejected["status"] == "rejected"
-    assert rejected["is_active"] is False
-    assert rejected["validation_report"]["errors"][0]["code"] == "TEST"
+    active = by_label["corpus-rag"]
+    assert active["is_active"] is True
+    assert active["fingerprint"] == "fingerprint-corpus-rag"
+    assert active["documents"][0]["document_key"] == "doc"
+    failed = by_label["corpus-failed"]
+    assert failed["status"] == "failed"
+    assert failed["is_active"] is False
+    assert failed["validation_report"]["errors"][0]["code"] == "TEST"
 
 
 def test_streamlit_admin_client_only_get() -> None:

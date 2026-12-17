@@ -44,13 +44,13 @@ async def run_interpretation(
     model: str,
     question: str,
     history: list[HistoryMessage],
-    as_of_date: str,
+    attempt_id: str,
 ) -> Interpretation:
     """Выполнить структурированную интерпретацию вопроса моделью."""
 
     payload = {
+        "attempt_id": attempt_id,
         "question": question,
-        "as_of_date": as_of_date,
         "history": [{"role": item.role, "text": item.text} for item in history],
     }
     messages = [
@@ -76,12 +76,14 @@ async def rephrase_search_query(
     search_query: str,
     token_count: int,
     max_tokens: int,
+    attempt_id: str,
 ) -> tuple[str, int]:
     """Сократить длинную поисковую формулировку с одной повторной попыткой."""
 
     error_message: str | None = None
     for _ in range(2):
         payload: dict[str, object] = {
+            "attempt_id": attempt_id,
             "search_query": search_query,
             "token_count": token_count,
             "max_tokens": max_tokens,
@@ -132,12 +134,14 @@ async def generate_validated_answer(
     context: Mapping[str, ContextElement],
     max_answer_chars: int,
     max_answer_repairs: int,
+    attempt_id: str,
     timings_ms: dict[str, float] | None = None,
 ) -> ValidatedAnswer:
     """Сгенерировать ответ, проверить его и при необходимости выполнить repair."""
 
     fragments = _context_fragments(context)
     payload = {
+        "attempt_id": attempt_id,
         "question": question,
         "max_answer_chars": max_answer_chars,
         "fragments": fragments,
@@ -168,6 +172,7 @@ async def generate_validated_answer(
     previous_output = content
     for _ in range(max_answer_repairs):
         repair_payload = {
+            "attempt_id": attempt_id,
             "question": question,
             "fragments": fragments,
             "previous_output": previous_output,

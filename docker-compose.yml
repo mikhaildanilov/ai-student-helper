@@ -77,18 +77,12 @@ services:
     command: ["python", "-m", "ai_student_helper.db.bootstrap"]
     environment:
       DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
-      DAGSTER_DATABASE_URL: "postgresql+asyncpg://dagster:${DAGSTER_DB_PASSWORD:?DAGSTER_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
       API_DB_PASSWORD: ${API_DB_PASSWORD:?API_DB_PASSWORD is required}
       PUBLISHER_DB_PASSWORD: ${PUBLISHER_DB_PASSWORD:?PUBLISHER_DB_PASSWORD is required}
       WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?WORKER_DB_PASSWORD is required}
       DAGSTER_DB_PASSWORD: ${DAGSTER_DB_PASSWORD:?DAGSTER_DB_PASSWORD is required}
       GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?GRAFANA_DB_PASSWORD is required}
-      DOCUMENTS_DIR: /app/data/documents
-      SOURCES_PATH: /app/data/sources.yaml
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    volumes:
-      - ./data/documents:/app/data/documents:ro
-      - ./data/sources.yaml:/app/data/sources.yaml:ro
     depends_on:
       postgres:
         condition: service_healthy

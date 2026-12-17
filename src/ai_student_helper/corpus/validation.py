@@ -1,9 +1,10 @@
 import asyncio
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from sqlalchemy import select, text
@@ -16,14 +17,12 @@ from ai_student_helper.db.models import (
     ClauseEmbedding,
     CorpusDocument,
     CorpusVersion,
-    Document,
-    DocumentVersion,
 )
 from ai_student_helper.rag.client import ModelPermanentError, ModelTransientError
 from ai_student_helper.rag.embeddings import EMBEDDING_DIMENSION, EmbeddingModel
 from ai_student_helper.rag.retrieval import group_candidates, search_chunks
 
-__all__ = ["ValidationIssue", "ValidationOutcome", "validate_corpus_draft"]
+__all__ = ["ValidationIssue", "ValidationOutcome", "validate_corpus_snapshot"]
 
 
 @dataclass(frozen=True)
@@ -37,23 +36,18 @@ def _issue(code: str, message: str) -> ValidationIssue:
     return ValidationIssue(code=code, message=message)
 
 
+def _is_valid_http_url(value: str | None) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    split = urlsplit(value.strip())
+    return split.scheme in ("http", "https") and bool(split.netloc)
+
+
 def _normalize_ref(value: str) -> str:
     cleaned = value.strip().lower()
     if cleaned.startswith("п."):
         cleaned = cleaned[2:].strip()
     return cleaned
-
-
-def _parse_case_date(value: Any) -> date | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        return date.fromisoformat(value)
-    raise ValueError("invalid date")
 
 
 def _load_cases(path: Path) -> tuple[list[dict[str, Any]] | None, ValidationIssue | None]:
@@ -104,39 +98,18 @@ def _load_cases(path: Path) -> tuple[list[dict[str, Any]] | None, ValidationIssu
                 "VALIDATION_CASES_INVALID",
                 f"Некорректный document_key в записи {index}",
             )
-        time_scope = item.get("time_scope", "current")
-        if time_scope not in ("current", "explicit_date"):
-            return None, _issue(
-                "VALIDATION_CASES_INVALID",
-                f"Некорректный time_scope в записи {index}",
-            )
-        evaluation_date: date | None = None
-        try:
-            evaluation_date = _parse_case_date(item.get("evaluation_date"))
-        except ValueError:
-            return None, _issue(
-                "VALIDATION_CASES_INVALID",
-                f"Некорректная evaluation_date в записи {index}",
-            )
-        if time_scope == "explicit_date" and evaluation_date is None:
-            return None, _issue(
-                "VALIDATION_CASES_INVALID",
-                f"Для explicit_date нужна evaluation_date в записи {index}",
-            )
         cases.append(
             {
                 "question": question.strip(),
                 "expected_clause_key": clause_key.strip() if isinstance(clause_key, str) else None,
                 "expected_clause_ref": clause_ref.strip() if isinstance(clause_ref, str) else None,
                 "document_key": document_key.strip() if document_key else None,
-                "time_scope": time_scope,
-                "evaluation_date": evaluation_date,
             }
         )
     return cases, None
 
 
-async def validate_corpus_draft(
+async def validate_corpus_snapshot(
     session_factory: async_sessionmaker[AsyncSession],
     corpus_version_id: uuid.UUID,
     *,
@@ -147,16 +120,12 @@ async def validate_corpus_draft(
     validation_cases_path: Path,
     extra_errors: list[ValidationIssue],
     extra_warnings: list[str],
-    metadata_overrides: dict[uuid.UUID, dict[str, Any]] | None = None,
 ) -> ValidationOutcome:
-    """Провалидировать черновик сборки и записать validation_report."""
+    """Провалидировать снимок корпуса и записать validation_report."""
 
-    overrides = metadata_overrides or {}
     errors: list[ValidationIssue] = list(extra_errors)
     warnings: list[str] = list(extra_warnings)
     case_results: list[dict[str, Any]] = []
-    effective_dates: dict[uuid.UUID, tuple[date | None, date | None]] = {}
-    version_is_current: dict[uuid.UUID, bool] = {}
 
     async with session_factory() as session:
         corpus = await session.get(CorpusVersion, corpus_version_id)
@@ -164,40 +133,37 @@ async def validate_corpus_draft(
             raise ValueError("corpus version not found")
         if corpus.embedding_model_id != expected_model_id:
             errors.append(
-                _issue("EMBEDDING_MODEL_MISMATCH", "embedding_model_id сборки не совпадает")
+                _issue("EMBEDDING_MODEL_MISMATCH", "embedding_model_id снимка не совпадает")
             )
         if corpus.embedding_artifact_sha256 != expected_artifact_sha256:
             errors.append(
                 _issue(
                     "EMBEDDING_ARTIFACT_MISMATCH",
-                    "embedding_artifact_sha256 сборки не совпадает",
+                    "embedding_artifact_sha256 снимка не совпадает",
                 )
             )
         if not corpus.embedding_artifact_sha256:
             errors.append(
                 _issue("MISSING_EMBEDDING_ARTIFACT_SHA", "Не задан SHA-256 ONNX-артефакта")
             )
-        document_rows = (
-            await session.execute(
-                select(CorpusDocument, DocumentVersion, Document)
-                .join(
-                    DocumentVersion,
-                    CorpusDocument.document_version_id == DocumentVersion.id,
+        document_rows = list(
+            (
+                await session.scalars(
+                    select(CorpusDocument)
+                    .where(CorpusDocument.corpus_version_id == corpus_version_id)
+                    .order_by(CorpusDocument.document_key)
                 )
-                .join(Document, DocumentVersion.document_id == Document.id)
-                .where(CorpusDocument.corpus_version_id == corpus_version_id)
-                .order_by(Document.document_key, DocumentVersion.fetched_at)
-            )
-        ).all()
-        version_ids = [row[1].id for row in document_rows]
+            ).all()
+        )
+        document_ids = [document.id for document in document_rows]
         clause_rows: list[Clause] = []
-        if version_ids:
+        if document_ids:
             clause_rows = list(
                 (
                     await session.scalars(
                         select(Clause)
-                        .where(Clause.document_version_id.in_(version_ids))
-                        .order_by(Clause.document_version_id, Clause.ordinal)
+                        .where(Clause.corpus_document_id.in_(document_ids))
+                        .order_by(Clause.corpus_document_id, Clause.ordinal)
                     )
                 ).all()
             )
@@ -237,8 +203,7 @@ async def validate_corpus_draft(
                 FROM clause_embeddings ce
                 JOIN clause_chunks cc ON cc.id = ce.chunk_id
                 JOIN clauses c ON c.id = cc.clause_id
-                JOIN document_versions dv ON dv.id = c.document_version_id
-                JOIN corpus_documents cd ON cd.document_version_id = dv.id
+                JOIN corpus_documents cd ON cd.id = c.corpus_document_id
                 WHERE cd.corpus_version_id = :corpus_id
                   AND ce.embedding_model_id = :model_id
                   AND vector_dims(ce.embedding) <> :dimension
@@ -250,51 +215,97 @@ async def validate_corpus_draft(
                 "dimension": EMBEDDING_DIMENSION,
             },
         )
+        mismatched_embedding_models = await session.scalar(
+            text(
+                """
+                SELECT count(*)
+                FROM clause_embeddings ce
+                JOIN clause_chunks cc ON cc.id = ce.chunk_id
+                JOIN clauses c ON c.id = cc.clause_id
+                JOIN corpus_documents cd ON cd.id = c.corpus_document_id
+                WHERE cd.corpus_version_id = :corpus_id
+                  AND cc.chunker_version = :chunker_version
+                  AND ce.embedding_model_id <> :model_id
+                """
+            ),
+            {
+                "corpus_id": corpus_version_id,
+                "chunker_version": corpus.chunker_version,
+                "model_id": corpus.embedding_model_id,
+            },
+        )
         corpus_chunker_version = corpus.chunker_version
         corpus_chunk_max_tokens = corpus.chunk_max_tokens
 
-    clauses_by_version: dict[uuid.UUID, list[Clause]] = {}
+    clauses_by_document: dict[uuid.UUID, list[Clause]] = {}
     for clause in clause_rows:
-        clauses_by_version.setdefault(clause.document_version_id, []).append(clause)
+        clauses_by_document.setdefault(clause.corpus_document_id, []).append(clause)
     chunks_by_clause: dict[uuid.UUID, list[ClauseChunk]] = {}
     for chunk in chunk_rows:
         chunks_by_clause.setdefault(chunk.clause_id, []).append(chunk)
+    chunk_token_counts: dict[uuid.UUID, int] = {}
+    if chunk_rows:
+        try:
+            token_counts = await embedding_model.count_tokens(
+                [chunk.embedding_text for chunk in chunk_rows]
+            )
+        except (ModelPermanentError, ModelTransientError) as exc:
+            errors.append(_issue(exc.error_code, "Ошибка токенизатора Qwen"))
+        else:
+            if len(token_counts) != len(chunk_rows):
+                errors.append(
+                    _issue(
+                        "TOKEN_COUNT_MISMATCH",
+                        "Число подсчётов токенов не совпадает с числом chunks",
+                    )
+                )
+            else:
+                chunk_token_counts = {
+                    chunk.id: count for chunk, count in zip(chunk_rows, token_counts, strict=True)
+                }
 
     if dimension_errors:
         errors.append(
             _issue("EMBEDDING_DIMENSION_MISMATCH", "Размерность эмбеддинга не равна 1024")
         )
+    if mismatched_embedding_models:
+        errors.append(
+            _issue(
+                "EMBEDDING_MODEL_MISMATCH",
+                "В снимке используются разные embedding_model_id",
+            )
+        )
     if not document_rows:
-        errors.append(_issue("NO_CORPUS_DOCUMENTS", "В сборке нет документов"))
+        errors.append(_issue("NO_CORPUS_DOCUMENTS", "В снимке нет документов"))
     if not clause_rows:
-        errors.append(_issue("NO_CLAUSES", "В сборке нет положений"))
+        errors.append(_issue("NO_CLAUSES", "В снимке нет положений"))
 
-    versions_by_document: dict[uuid.UUID, list[tuple[CorpusDocument, DocumentVersion]]] = {}
-    for corpus_document, version, document in document_rows:
-        version_overrides = overrides.get(version.id, {})
-        official_url = version_overrides.get("official_url", version.official_url)
-        effective_from = version_overrides.get("effective_from", version.effective_from)
-        effective_to = version_overrides.get("effective_to", version.effective_to)
-        effective_dates[version.id] = (effective_from, effective_to)
-        version_is_current[version.id] = corpus_document.is_current
-        versions_by_document.setdefault(document.id, []).append((corpus_document, version))
-        if version.extraction_status != "extracted":
+    for document in document_rows:
+        if document.extraction_status != "extracted":
             errors.append(
                 _issue(
                     "EXTRACTION_FAILED",
-                    f"Редакция {version.id} документа {document.document_key} не извлечена",
+                    f"Документ {document.document_key} не извлечён",
                 )
             )
-        if not official_url:
-            errors.append(_issue("MISSING_OFFICIAL_URL", f"Нет official_url у {version.id}"))
-        if not version.artifact_uri:
-            errors.append(_issue("MISSING_ARTIFACT_URI", f"Нет artifact_uri у {version.id}"))
-        if not version.content_hash:
-            errors.append(_issue("MISSING_CONTENT_HASH", f"Нет content_hash у {version.id}"))
-        if effective_from is None and effective_to is None:
-            warnings.append(f"MISSING_EFFECTIVE_DATES:{document.document_key}:{version.id}")
-        version_clauses = clauses_by_version.get(version.id, [])
-        if not version_clauses:
+        if not document.official_url:
+            errors.append(
+                _issue("MISSING_OFFICIAL_URL", f"Нет official_url у {document.document_key}")
+            )
+        elif not _is_valid_http_url(document.official_url):
+            errors.append(
+                _issue("INVALID_URL", f"Некорректный official_url у {document.document_key}")
+            )
+        if not document.artifact_uri:
+            errors.append(
+                _issue("MISSING_ARTIFACT_URI", f"Нет artifact_uri у {document.document_key}")
+            )
+        if not document.content_hash:
+            errors.append(
+                _issue("MISSING_CONTENT_HASH", f"Нет content_hash у {document.document_key}")
+            )
+        document_clauses = clauses_by_document.get(document.id, [])
+        if not document_clauses:
             errors.append(
                 _issue(
                     "NO_CLAUSES_FOR_DOCUMENT",
@@ -302,11 +313,13 @@ async def validate_corpus_draft(
                 )
             )
         seen_clause_keys: set[str] = set()
-        for clause in version_clauses:
+        for clause in document_clauses:
             if not clause.text_exact.strip():
                 errors.append(_issue("EMPTY_CLAUSE_TEXT", f"Пустой text_exact у {clause.id}"))
             if clause.clause_ref is None:
                 warnings.append(f"UNRESOLVED_CLAUSE_REF:{clause.id}")
+            if clause.anchor_url is not None and not _is_valid_http_url(clause.anchor_url):
+                errors.append(_issue("INVALID_URL", f"Некорректный anchor_url у {clause.id}"))
             if clause.clause_key in seen_clause_keys:
                 errors.append(
                     _issue("DUPLICATE_CLAUSE_KEY", f"Дубль clause_key {clause.clause_key}")
@@ -326,10 +339,11 @@ async def validate_corpus_draft(
                     errors.append(_issue("CHUNK_RANGE_INVALID", f"Выход за text_exact {chunk.id}"))
                 if not chunk.embedding_text.strip():
                     errors.append(_issue("EMPTY_CHUNK_TEXT", f"Пустой embedding_text {chunk.id}"))
-                if (
-                    chunk.token_count <= 0
-                    or chunk.token_count > corpus_chunk_max_tokens
-                    or chunk.token_count > embedding_max_input_tokens
+                actual_tokens = chunk_token_counts.get(chunk.id)
+                if actual_tokens is not None and (
+                    actual_tokens <= 0
+                    or actual_tokens > corpus_chunk_max_tokens
+                    or actual_tokens > embedding_max_input_tokens
                 ):
                     errors.append(_issue("CHUNK_TOO_LONG", f"Chunk {chunk.id} превышает лимит"))
                 if chunk.char_start >= 0 and chunk.char_end > chunk.char_start:
@@ -359,50 +373,6 @@ async def validate_corpus_draft(
                         )
                         break
 
-    for document_id, document_versions in versions_by_document.items():
-        current_count = sum(
-            1 for corpus_document, _ in document_versions if corpus_document.is_current
-        )
-        if current_count != 1:
-            errors.append(
-                _issue(
-                    "CURRENT_VERSION_COUNT",
-                    f"У документа {document_id} должно быть ровно одна текущая редакция",
-                )
-            )
-        dated: list[tuple[DocumentVersion, date, date | None]] = []
-        for _, version in document_versions:
-            start, end = effective_dates.get(
-                version.id,
-                (version.effective_from, version.effective_to),
-            )
-            if start is not None:
-                dated.append((version, start, end))
-        for left_index, left in enumerate(dated):
-            left_version, left_start, left_end = left
-            for right in dated[left_index + 1 :]:
-                right_version, right_start, right_end = right
-                overlap_start = max(left_start, right_start)
-                left_bound = left_end or date.max
-                right_bound = right_end or date.max
-                if overlap_start < min(left_bound, right_bound):
-                    errors.append(
-                        _issue(
-                            "OVERLAPPING_EFFECTIVE_INTERVALS",
-                            "Пересекаются интервалы редакций "
-                            f"{left_version.id} и {right_version.id}",
-                        )
-                    )
-
-    search_date_overrides = {
-        version_id: (
-            effective_dates[version_id][0],
-            effective_dates[version_id][1],
-            version_is_current[version_id],
-        )
-        for version_id in overrides
-        if version_id in effective_dates and version_id in version_is_current
-    }
     cases: list[dict[str, Any]] | None = None
     cases_present = await asyncio.to_thread(validation_cases_path.exists)
     if not cases_present:
@@ -439,33 +409,20 @@ async def validate_corpus_draft(
                 )
                 case_results.append({**expected, "status": "failed"})
                 continue
-            time_scope = case["time_scope"]
-            evaluation_date = case["evaluation_date"] or datetime.now(UTC).date()
             async with session_factory() as session:
                 target_query = (
-                    select(Clause.id)
-                    .join(
-                        DocumentVersion,
-                        Clause.document_version_id == DocumentVersion.id,
-                    )
-                    .join(Document, DocumentVersion.document_id == Document.id)
+                    select(Clause.id, Clause.clause_key, Clause.clause_ref)
                     .join(
                         CorpusDocument,
-                        CorpusDocument.document_version_id == DocumentVersion.id,
+                        Clause.corpus_document_id == CorpusDocument.id,
                     )
                     .where(CorpusDocument.corpus_version_id == corpus_version_id)
                 )
                 if case["document_key"] is not None:
-                    target_query = target_query.where(Document.document_key == case["document_key"])
-                target_rows = (
-                    await session.execute(
-                        target_query.with_only_columns(
-                            Clause.id,
-                            Clause.clause_key,
-                            Clause.clause_ref,
-                        )
+                    target_query = target_query.where(
+                        CorpusDocument.document_key == case["document_key"]
                     )
-                ).all()
+                target_rows = (await session.execute(target_query)).all()
                 target_ids: set[uuid.UUID] = set()
                 for clause_id, clause_key, clause_ref in target_rows:
                     if (
@@ -493,12 +450,9 @@ async def validate_corpus_draft(
                     session,
                     corpus_version_id=corpus_version_id,
                     chunker_version=corpus_chunker_version,
-                    evaluation_date=evaluation_date,
-                    time_scope=time_scope,
                     embedding_vector=vectors[0],
                     embedding_model_id=expected_model_id,
                     chunk_top_k=20,
-                    date_overrides=search_date_overrides or None,
                 )
                 top_candidates = group_candidates(retrieved, top_k=5)
                 top_ids = {candidate.clause.id for candidate in top_candidates}
@@ -526,16 +480,8 @@ async def validate_corpus_draft(
             "chunks": len(chunk_rows),
         },
         "checked_at": datetime.now(UTC).isoformat(),
-        "pending_metadata_updates": {
-            str(version_id): {
-                field: value.isoformat() if isinstance(value, date) else value
-                for field, value in fields.items()
-            }
-            for version_id, fields in overrides.items()
-        },
     }
-    status = "validated" if not errors else "rejected"
-    now = datetime.now(UTC)
+    status = "failed" if errors else "building"
     async with session_factory() as session:
         async with session.begin():
             corpus = await session.get(CorpusVersion, corpus_version_id, with_for_update=True)
@@ -543,5 +489,4 @@ async def validate_corpus_draft(
                 raise ValueError("corpus version not found")
             corpus.status = status
             corpus.validation_report = report
-            corpus.validated_at = now
     return ValidationOutcome(status=status, report=report, errors=tuple(errors))

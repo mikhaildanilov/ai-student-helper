@@ -309,7 +309,12 @@ def parse_docx(path: Path) -> ParsedDocument:
         document: DocumentType = Document(path)
     except Exception as exc:
         raise DocxParserError("PARSE_ERROR", "Не удалось открыть DOCX") from exc
-    resolver = _NumberingResolver(path)
+    try:
+        resolver = _NumberingResolver(path)
+    except DocxParserError:
+        raise
+    except (TypeError, ValueError) as exc:
+        raise DocxParserError("PARSE_ERROR", "Некорректные атрибуты numbering.xml") from exc
     warnings: list[str] = []
     clauses: list[ParsedClause] = []
     heading_stack: list[tuple[int, str]] = []

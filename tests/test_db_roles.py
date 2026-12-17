@@ -33,6 +33,8 @@ def test_role_privilege_matrix_matches_README() -> None:
     assert ROLE_TABLE_PRIVILEGES["api"]["outbox_events"] == ("INSERT",)
     assert "dialogs" not in ROLE_TABLE_PRIVILEGES["dagster"]
     assert "messages" not in ROLE_TABLE_PRIVILEGES["dagster"]
+    assert "document_versions" not in ROLE_TABLE_PRIVILEGES["dagster"]
+    assert "documents" not in ROLE_TABLE_PRIVILEGES["dagster"]
     assert ROLE_TABLE_PRIVILEGES["publisher"] == {"outbox_events": ("SELECT", "UPDATE")}
     assert ROLE_TABLE_PRIVILEGES["grafana_read"] == {}
 
@@ -98,14 +100,9 @@ def test_configure_roles_grants_minimal_privileges(tmp_path: Path) -> None:
     documents_dir.mkdir()
     sources_path = tmp_path / "sources.yaml"
     sources_path.write_text("[]\n", encoding="utf-8")
-    dagster_url = make_url(database_url).set(
-        username="dagster",
-        password=passwords["dagster"],
-    )
     settings = Settings(
         _env_file=None,
         database_url=database_url,
-        dagster_database_url=dagster_url.render_as_string(hide_password=False),
         api_db_password=passwords["api"],
         publisher_db_password=passwords["publisher"],
         worker_db_password=passwords["worker"],
@@ -134,7 +131,6 @@ def test_configure_roles_grants_minimal_privileges(tmp_path: Path) -> None:
         assert {
             "bootstrap.migrations_completed",
             "roles.configured",
-            "bootstrap.sources_synced",
         } <= events
         run_async(configure_roles(database_url, passwords))
 
@@ -148,8 +144,10 @@ def test_configure_roles_grants_minimal_privileges(tmp_path: Path) -> None:
             ("worker", "query_attempts", "INSERT"),
             ("worker", "queries", "UPDATE"),
             ("worker", "outbox_events", "INSERT"),
-            ("dagster", "document_sources", "INSERT"),
-            ("dagster", "document_versions", "UPDATE"),
+            ("dagster", "clauses", "INSERT"),
+            ("dagster", "clause_chunks", "INSERT"),
+            ("dagster", "clause_embeddings", "INSERT"),
+            ("dagster", "corpus_versions", "UPDATE"),
             ("dagster", "corpus_documents", "INSERT"),
             ("dagster", "corpus_state", "UPDATE"),
         ]

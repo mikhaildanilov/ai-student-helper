@@ -9,8 +9,7 @@ from ai_student_helper.db.models import (
     AnswerCitation,
     AnswerClaim,
     Clause,
-    Document,
-    DocumentVersion,
+    CorpusDocument,
     Query,
 )
 
@@ -26,20 +25,18 @@ async def load_public_citations(
             AnswerCitation,
             AnswerClaim.position,
             Clause,
-            DocumentVersion,
-            Document,
+            CorpusDocument,
         )
         .join(AnswerClaim, AnswerCitation.claim_id == AnswerClaim.id)
         .join(Clause, AnswerCitation.clause_id == Clause.id)
-        .join(DocumentVersion, Clause.document_version_id == DocumentVersion.id)
-        .join(Document, DocumentVersion.document_id == Document.id)
+        .join(CorpusDocument, Clause.corpus_document_id == CorpusDocument.id)
         .where(AnswerCitation.answer_id == answer_id)
         .order_by(AnswerClaim.position, AnswerCitation.position)
     )
     rows = (await session.execute(statement)).all()
     seen_clauses: set[uuid.UUID] = set()
     citations: list[dict[str, Any]] = []
-    for citation, claim_position, clause, version, document in rows:
+    for citation, claim_position, clause, document in rows:
         if clause.id in seen_clauses:
             continue
         seen_clauses.add(clause.id)
@@ -48,11 +45,10 @@ async def load_public_citations(
                 "marker": len(citations) + 1,
                 "claim_position": claim_position,
                 "document_title": document.title,
-                "revision_label": version.revision_label,
                 "clause_ref": clause.clause_ref,
                 "page_from": clause.page_from,
                 "quote": citation.quote,
-                "official_url": version.official_url,
+                "official_url": document.official_url,
                 "anchor_url": clause.anchor_url,
             }
         )

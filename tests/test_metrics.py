@@ -16,7 +16,6 @@ from sqlalchemy import select
 from ai_student_helper.config import Settings
 from ai_student_helper.corpus import dagster_entrypoint
 from ai_student_helper.corpus.assets import run_corpus_build
-from ai_student_helper.corpus.sync import sync_sources
 from ai_student_helper.db.models import Answer, OutboxEvent
 from ai_student_helper.logging import configure_logging, log_event
 from ai_student_helper.metrics import record_rag_attempt
@@ -83,12 +82,7 @@ def manifest_entry() -> dict[str, Any]:
         "issuer": "Учебный отдел",
         "source_path": "doc/doc.docx",
         "official_url": "https://example.edu/document",
-        "revision_label": "ред. 1",
-        "approved_at": None,
-        "effective_from": None,
-        "effective_to": None,
         "parser_key": "docx",
-        "enabled": True,
     }
 
 
@@ -464,7 +458,6 @@ async def test_corpus_build_updates_metrics(tmp_path: Path, session_factory) -> 
         ["1.1. Пересдачу можно перенести."],
     )
     write_manifest(settings.sources_path, [manifest_entry()])
-    await sync_sources(session_factory, settings)
     before_success = metric_value("corpus_last_success_timestamp")
     before_failures = metric_value("corpus_validation_failures_total")
 
@@ -483,7 +476,6 @@ async def test_corpus_build_updates_metrics(tmp_path: Path, session_factory) -> 
         "Документ",
         ["1.1. Пересдачу можно перенести.", "1.2. Новый пункт."],
     )
-    await sync_sources(session_factory, settings)
     settings.validation_cases_path.write_bytes(b"\xff\xfe\x00\x80")
     rejected = await run_corpus_build(
         session_factory,
@@ -491,7 +483,7 @@ async def test_corpus_build_updates_metrics(tmp_path: Path, session_factory) -> 
         FakeEmbeddingModel(),
     )
 
-    assert rejected.status == "rejected"
+    assert rejected.status == "failed"
     assert metric_value("corpus_validation_failures_total") == before_failures + 1
 
 

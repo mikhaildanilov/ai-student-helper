@@ -83,7 +83,6 @@ async def test_create_private_query_preparing(client, session_factory, corpus_id
         assert query.status == "preparing"
         assert query.corpus_version_id == corpus_id
         assert query.original_text == "Можно ли перенести пересдачу?"
-        assert query.as_of_date == datetime.now(UTC).date()
         dialog = await session.scalar(select(Dialog).where(Dialog.telegram_chat_id == 100))
         assert dialog is not None
         assert query.dialog_id == dialog.id
@@ -505,7 +504,6 @@ async def test_get_completed_query_returns_public_citations(
     assert citation["marker"] == 1
     assert citation["claim_position"] == 0
     assert citation["document_title"] == "Правила перевода"
-    assert citation["revision_label"] == "ред. от 01.09.2026"
     assert citation["clause_ref"] == "п. 4.3"
     assert citation["page_from"] is None
     assert citation["quote"] == "Текст положения"

@@ -1,18 +1,14 @@
 import json
-import re
 import unicodedata
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ai_student_helper.db.models import Outcome
 from ai_student_helper.rag.retrieval import ContextElement
-
-DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class InvalidInterpretationError(Exception):
@@ -22,8 +18,7 @@ class InvalidInterpretationError(Exception):
 @dataclass(frozen=True)
 class Interpretation:
     search_query: str
-    time_scope: str
-    evaluation_date: date | None
+    requires_historical_data: bool
     clarification_question: str | None
 
 
@@ -31,8 +26,7 @@ class InterpretationPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     search_query: str
-    time_scope: Literal["current", "explicit_date"]
-    evaluation_date: str | None = None
+    requires_historical_data: bool
     clarification_question: str | None = None
 
     @field_validator("search_query")
@@ -43,19 +37,6 @@ class InterpretationPayload(BaseModel):
             raise ValueError("search_query не должен быть пустым")
         return trimmed
 
-    @field_validator("evaluation_date")
-    @classmethod
-    def validate_evaluation_date(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        trimmed = value.strip()
-        if not trimmed:
-            return None
-        if not DATE_PATTERN.match(trimmed):
-            raise ValueError("evaluation_date должен быть в формате YYYY-MM-DD")
-        date.fromisoformat(trimmed)
-        return trimmed
-
     @field_validator("clarification_question")
     @classmethod
     def validate_clarification(cls, value: str | None) -> str | None:
@@ -63,14 +44,6 @@ class InterpretationPayload(BaseModel):
             return None
         trimmed = value.strip()
         return trimmed or None
-
-    @model_validator(mode="after")
-    def validate_time_scope(self) -> "InterpretationPayload":
-        if self.time_scope == "explicit_date" and self.evaluation_date is None:
-            raise ValueError("Для explicit_date требуется evaluation_date")
-        if self.time_scope == "current":
-            self.evaluation_date = None
-        return self
 
 
 def extract_json_text(content: str) -> str:
@@ -100,15 +73,9 @@ def parse_interpretation(content: str) -> Interpretation:
         validated = InterpretationPayload.model_validate(payload)
     except (ValidationError, ValueError) as exc:
         raise InvalidInterpretationError(str(exc)) from exc
-    evaluation_date = (
-        date.fromisoformat(validated.evaluation_date)
-        if validated.evaluation_date is not None
-        else None
-    )
     return Interpretation(
         search_query=validated.search_query,
-        time_scope=validated.time_scope,
-        evaluation_date=evaluation_date,
+        requires_historical_data=validated.requires_historical_data,
         clarification_question=validated.clarification_question,
     )
 

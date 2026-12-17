@@ -75,7 +75,7 @@ async def _load_active_configuration(session: AsyncSession) -> tuple[RagConfig, 
     if (
         rag_config is None
         or corpus is None
-        or corpus.status != CorpusStatus.PUBLISHED.value
+        or corpus.status != CorpusStatus.ACTIVE.value
         or corpus.embedding_model_id != rag_config.embedding_model_id
         or corpus.embedding_artifact_sha256 != rag_config.embedding_artifact_sha256
     ):
@@ -201,7 +201,6 @@ async def create_query(
             request_hash=request_hash,
             corpus_version_id=corpus.id,
             rag_config_id=rag_config.id,
-            as_of_date=now.date(),
             attempt_count=0,
             max_attempts=3,
             current_attempt_id=None,

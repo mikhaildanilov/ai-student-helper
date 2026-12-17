@@ -51,9 +51,6 @@ def _source_caption(citation: dict[str, Any]) -> str:
     title = citation.get("document_title")
     if isinstance(title, str) and title.strip():
         parts.append(truncate_title(title))
-    revision_label = citation.get("revision_label")
-    if isinstance(revision_label, str) and revision_label.strip():
-        parts.append(revision_label)
     clause_ref = citation.get("clause_ref")
     if isinstance(clause_ref, str) and clause_ref.strip():
         parts.append(clause_ref)

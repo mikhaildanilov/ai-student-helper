@@ -19,7 +19,6 @@ def test_render_answer_escapes_html_and_uses_anchor_url() -> None:
                 "marker": 1,
                 "claim_position": 0,
                 "document_title": "Правила <перевода> & приёма",
-                "revision_label": "ред. от 01.09.2026",
                 "clause_ref": "п. 4.3",
                 "page_from": None,
                 "quote": "Цитата",
@@ -30,7 +29,6 @@ def test_render_answer_escapes_html_and_uses_anchor_url() -> None:
                 "marker": 2,
                 "claim_position": 1,
                 "document_title": "Второй документ",
-                "revision_label": None,
                 "clause_ref": None,
                 "page_from": 7,
                 "quote": "Цитата",
@@ -47,7 +45,7 @@ def test_render_answer_escapes_html_and_uses_anchor_url() -> None:
     assert "<b>Источники</b>" in rendered
     assert (
         '1. <a href="https://example.edu/document#p-4?x=1&amp;y=2">'
-        "Правила &lt;перевода&gt; &amp; приёма, ред. от 01.09.2026, п. 4.3</a>"
+        "Правила &lt;перевода&gt; &amp; приёма, п. 4.3</a>"
     ) in rendered
     assert ('2. <a href="https://example.edu/second">Второй документ, стр. 7</a>') in rendered
     assert "<обязательно>" not in rendered

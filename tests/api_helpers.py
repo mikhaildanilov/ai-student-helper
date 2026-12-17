@@ -11,14 +11,12 @@ from ai_student_helper.db.models import (
     AnswerClaim,
     Clause,
     ClauseChunk,
+    CorpusDocument,
     CorpusState,
     CorpusStatus,
     CorpusVersion,
     Delivery,
     DeliveryStatus,
-    Document,
-    DocumentSource,
-    DocumentVersion,
     Query,
     QueryStatus,
 )
@@ -81,7 +79,7 @@ async def seed_corpus(
     version_label: str = "corpus-2026-12-15.1",
     embedding_model_id: str = DEFAULT_EMBEDDING_MODEL,
     embedding_artifact_sha256: str = DEFAULT_EMBEDDING_SHA,
-    status: str = CorpusStatus.PUBLISHED.value,
+    status: str = CorpusStatus.ACTIVE.value,
 ) -> uuid.UUID:
     async with session_factory() as session:
         async with session.begin():
@@ -91,6 +89,7 @@ async def seed_corpus(
                 status=status,
                 embedding_model_id=embedding_model_id,
                 embedding_artifact_sha256=embedding_artifact_sha256,
+                fingerprint=f"fingerprint-{version_label}",
                 chunker_version="v1",
                 chunk_target_tokens=320,
                 chunk_max_tokens=448,
@@ -120,51 +119,33 @@ async def create_answer(
     quote: str = "Текст положения",
     clause_ref: str = "п. 4.3",
     document_title: str = "Правила перевода",
-    revision_label: str = "ред. от 01.09.2026",
     official_url: str = "https://example.edu/document",
     anchor_url: str | None = None,
 ) -> dict[str, uuid.UUID]:
     now = datetime.now(UTC)
     async with session_factory() as session:
         async with session.begin():
-            source = DocumentSource(
+            query = await session.get(Query, query_id)
+            assert query is not None
+            document = CorpusDocument(
                 id=uuid.uuid4(),
+                corpus_version_id=query.corpus_version_id,
                 document_key=f"doc-{uuid.uuid4().hex}",
-                name=document_title,
-                source_kind="file",
-                source_location="doc.docx",
-                official_url=official_url,
-                parser_key="docx",
-                enabled=True,
-            )
-            session.add(source)
-            await session.flush()
-            document = Document(
-                id=uuid.uuid4(),
-                source_id=source.id,
-                document_key=source.document_key,
                 title=document_title,
                 document_type="regulation",
                 issuer="Учебный отдел",
+                source_location="doc.docx",
+                official_url=official_url,
+                content_hash=uuid.uuid4().hex,
+                artifact_uri=f"artifacts/{uuid.uuid4().hex}.docx",
+                extraction_status="extracted",
+                created_at=now,
             )
             session.add(document)
             await session.flush()
-            version = DocumentVersion(
-                id=uuid.uuid4(),
-                document_id=document.id,
-                extraction_version=1,
-                revision_label=revision_label,
-                fetched_at=now,
-                official_url=official_url,
-                artifact_uri=f"artifacts/{uuid.uuid4().hex}.docx",
-                content_hash=uuid.uuid4().hex,
-                extraction_status="extracted",
-            )
-            session.add(version)
-            await session.flush()
             clause = Clause(
                 id=uuid.uuid4(),
-                document_version_id=version.id,
+                corpus_document_id=document.id,
                 clause_key=f"clause-{uuid.uuid4().hex}",
                 clause_ref=clause_ref,
                 section_path="Раздел 1",

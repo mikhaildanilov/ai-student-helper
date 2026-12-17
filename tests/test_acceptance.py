@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +12,6 @@ from ai_student_helper.config import Settings
 from ai_student_helper.corpus import assets as assets_module
 from ai_student_helper.corpus import definitions as definitions_module
 from ai_student_helper.corpus.assets import run_corpus_build
-from ai_student_helper.corpus.sync import sync_sources
 from ai_student_helper.db.models import (
     Answer,
     AnswerCitation,
@@ -155,13 +154,9 @@ async def test_corpus_snapshot_and_old_chunker_remain_available(
                 "old",
                 title="Старый документ",
                 source_path="old/old.docx",
-                effective_from=date(2026, 1, 1),
-                effective_to=None,
-                revision_label="ред. 1",
             )
         ],
     )
-    await sync_sources(session_factory, settings)
     first = await run_corpus_build(
         session_factory,
         settings,
@@ -183,25 +178,12 @@ async def test_corpus_snapshot_and_old_chunker_remain_available(
         settings.sources_path,
         [
             manifest_entry(
-                "old",
-                title="Старый документ",
-                source_path="old/old.docx",
-                effective_from=date(2026, 1, 1),
-                effective_to=None,
-                revision_label="ред. 1",
-                enabled=False,
-            ),
-            manifest_entry(
                 "new",
                 title="Новый документ",
                 source_path="new/new.docx",
-                effective_from=date(2026, 6, 1),
-                effective_to=None,
-                revision_label="ред. 2",
             ),
         ],
     )
-    await sync_sources(session_factory, settings)
     second = await run_corpus_build(
         session_factory,
         settings,
@@ -286,18 +268,20 @@ async def test_corpus_snapshot_and_old_chunker_remain_available(
         )
         old_cited_clause = await session.get(Clause, old_citations[0].clause_id)
         new_cited_clause = await session.get(Clause, new_citations[0].clause_id)
-    assert old_corpus is not None and old_corpus.status == "published"
-    assert new_corpus is not None and new_corpus.status == "published"
+    assert old_corpus is not None and old_corpus.status == "archived"
+    assert new_corpus is not None and new_corpus.status == "active"
     assert state is not None and state.active_corpus_version_id == second.corpus_version_id
     assert old_query_row is not None and old_query_row.corpus_version_id == old_corpus_id
     assert new_query_row is not None
     assert new_query_row.corpus_version_id == second.corpus_version_id
-    assert len(old_corpus_docs) == 1 and old_corpus_docs[0].is_current is True
-    assert len(new_corpus_docs) == 1 and new_corpus_docs[0].is_current is True
+    assert len(old_corpus_docs) == 1
+    assert len(new_corpus_docs) == 1
+    assert old_corpus_docs[0].document_key == "old"
+    assert new_corpus_docs[0].document_key == "new"
     assert old_cited_clause is not None and new_cited_clause is not None
-    assert old_cited_clause.document_version_id == old_corpus_docs[0].document_version_id
-    assert new_cited_clause.document_version_id == new_corpus_docs[0].document_version_id
-    assert old_cited_clause.document_version_id != new_cited_clause.document_version_id
+    assert old_cited_clause.corpus_document_id == old_corpus_docs[0].id
+    assert new_cited_clause.corpus_document_id == new_corpus_docs[0].id
+    assert old_cited_clause.corpus_document_id != new_cited_clause.corpus_document_id
 
 
 async def test_chunker_version_change_keeps_old_corpus_searchable(
@@ -313,7 +297,6 @@ async def test_chunker_version_change_keeps_old_corpus_searchable(
         settings.sources_path,
         [manifest_entry("doc", title="Документ", source_path="doc/doc.docx")],
     )
-    await sync_sources(session_factory, settings)
     first = await run_corpus_build(
         session_factory,
         settings,
@@ -412,7 +395,6 @@ async def test_embedding_model_change_rebuilds_and_preserves_old_answer(
         settings.sources_path,
         [manifest_entry("doc", title="Документ", source_path="doc/doc.docx")],
     )
-    await sync_sources(session_factory, settings)
     old_embedding = FakeEmbeddingModel()
     first = await run_corpus_build(
         session_factory,
@@ -470,7 +452,7 @@ async def test_embedding_model_change_rebuilds_and_preserves_old_answer(
         embedding_models = set(
             (await session.scalars(select(ClauseEmbedding.embedding_model_id).distinct())).all()
         )
-    assert old_corpus is not None and old_corpus.status == "published"
+    assert old_corpus is not None and old_corpus.status == "archived"
     assert old_corpus.embedding_model_id == old_embedding.model_id
     assert new_corpus is not None and new_corpus.embedding_model_id == new_model_id
     assert state is not None and state.active_corpus_version_id == second.corpus_version_id
@@ -499,7 +481,6 @@ async def test_dagster_asset_builds_corpus_without_gigachat_env(
         settings.sources_path,
         [manifest_entry("doc", title="Документ", source_path="doc/doc.docx")],
     )
-    await sync_sources(session_factory, settings)
 
     class StubEmbeddingModel(FakeEmbeddingModel):
         def __init__(self, _settings: Settings) -> None:
@@ -521,13 +502,13 @@ async def test_dagster_asset_builds_corpus_without_gigachat_env(
 
     await asyncio.to_thread(decorated, context)
 
-    assert context.metadata["status"] == "validated"
+    assert context.metadata["status"] == "active"
     assert context.metadata["published"] is True
     assert [key for key in os.environ if key.startswith("GIGACHAT_")] == []
     async with session_factory() as session:
         corpus = await session.scalar(select(CorpusVersion))
         state = await session.scalar(select(CorpusState).where(CorpusState.scope == "production"))
-    assert corpus is not None and corpus.status == "published"
+    assert corpus is not None and corpus.status == "active"
     assert corpus.dagster_run_id == "dagster-run-no-gigachat"
     assert state is not None and state.active_corpus_version_id == corpus.id
 

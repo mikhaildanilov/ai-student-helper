@@ -57,10 +57,9 @@ def test_compose_migrate_job_runs_migrations_roles_and_sync() -> None:
     ).read_text(encoding="utf-8")
     assert "command.upgrade" in bootstrap_source
     assert "configure_roles" in bootstrap_source
-    assert "sync_sources" in bootstrap_source
+    assert "sync_sources" not in bootstrap_source
     assert migrate["depends_on"]["postgres"]["condition"] == "service_healthy"
     assert "POSTGRES_PASSWORD" in migrate["environment"]["DATABASE_URL"]
-    assert "DAGSTER_DB_PASSWORD" in migrate["environment"]["DAGSTER_DATABASE_URL"]
 
 
 def test_compose_bind_mounts_and_model_isolation() -> None:
@@ -77,8 +76,7 @@ def test_compose_bind_mounts_and_model_isolation() -> None:
         assert "./data/documents:/app/data/documents:ro" in services[name]["volumes"]
         assert "./data/sources.yaml:/app/data/sources.yaml:ro" in services[name]["volumes"]
         assert "artifacts:/app/artifacts" in services[name]["volumes"]
-    assert "./data/documents:/app/data/documents:ro" in services["migrate"]["volumes"]
-    assert "./data/sources.yaml:/app/data/sources.yaml:ro" in services["migrate"]["volumes"]
+    assert not services["migrate"].get("volumes")
 
 
 def test_compose_environment_isolation() -> None:

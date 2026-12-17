@@ -54,7 +54,6 @@ class Settings(BaseSettings):
     worker_db_password: str = ""
     dagster_db_password: str = ""
     grafana_db_password: str = ""
-    dagster_database_url: str = ""
     log_level: str = "INFO"
 
     @property

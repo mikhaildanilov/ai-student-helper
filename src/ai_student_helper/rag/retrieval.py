@@ -2,18 +2,15 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import date
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.elements import ColumnElement
 
 from ai_student_helper.db.models import (
     Clause,
     ClauseChunk,
     ClauseEmbedding,
     CorpusDocument,
-    DocumentVersion,
 )
 
 EMBEDDING_DIMENSION = 1024
@@ -40,7 +37,7 @@ class ChunkData:
 @dataclass(frozen=True)
 class ClauseData:
     id: uuid.UUID
-    document_version_id: uuid.UUID
+    corpus_document_id: uuid.UUID
     clause_key: str
     clause_ref: str | None
     section_path: str | None
@@ -107,113 +104,22 @@ class ContextResult:
     included_chunk_ids: frozenset[uuid.UUID]
 
 
-def time_filter_condition(
-    evaluation_date: date,
-    time_scope: str,
-    *,
-    date_overrides: Mapping[uuid.UUID, tuple[date | None, date | None, bool]] | None = None,
-) -> ColumnElement[bool]:
-    """Собрать SQL-условие применимости редакции по дате и режиму времени."""
-
-    interval_match = and_(
-        DocumentVersion.effective_from.is_not(None),
-        DocumentVersion.effective_from <= evaluation_date,
-        or_(
-            DocumentVersion.effective_to.is_(None),
-            evaluation_date < DocumentVersion.effective_to,
-        ),
-    )
-    if time_scope == "explicit_date":
-        condition: ColumnElement[bool] = interval_match
-    else:
-        condition = or_(
-            interval_match,
-            and_(
-                CorpusDocument.is_current.is_(True),
-                DocumentVersion.effective_from.is_(None),
-                or_(
-                    DocumentVersion.effective_to.is_(None),
-                    evaluation_date < DocumentVersion.effective_to,
-                ),
-            ),
-        )
-    if not date_overrides:
-        return condition
-    override_ids = list(date_overrides)
-    matching_ids: list[uuid.UUID] = []
-    for version_id, (start, end, is_current) in date_overrides.items():
-        interval = (
-            start is not None
-            and start <= evaluation_date
-            and (end is None or evaluation_date < end)
-        )
-        if time_scope == "explicit_date":
-            matches = interval
-        else:
-            matches = interval or (
-                is_current and start is None and (end is None or evaluation_date < end)
-            )
-        if matches:
-            matching_ids.append(version_id)
-    filtered = and_(condition, DocumentVersion.id.notin_(override_ids))
-    if matching_ids:
-        return or_(filtered, DocumentVersion.id.in_(matching_ids))
-    return filtered
-
-
-async def has_applicable_clauses(
-    session: AsyncSession,
-    *,
-    corpus_version_id: uuid.UUID,
-    evaluation_date: date,
-    time_scope: str,
-    date_overrides: Mapping[uuid.UUID, tuple[date | None, date | None, bool]] | None = None,
-) -> bool:
-    """Проверить наличие допустимых по времени положений в сборке."""
-
-    statement = (
-        select(Clause.id)
-        .join(DocumentVersion, Clause.document_version_id == DocumentVersion.id)
-        .join(
-            CorpusDocument,
-            CorpusDocument.document_version_id == DocumentVersion.id,
-        )
-        .where(
-            CorpusDocument.corpus_version_id == corpus_version_id,
-            time_filter_condition(
-                evaluation_date,
-                time_scope,
-                date_overrides=date_overrides,
-            ),
-        )
-        .limit(1)
-    )
-    return await session.scalar(statement) is not None
-
-
 async def search_chunks(
     session: AsyncSession,
     *,
     corpus_version_id: uuid.UUID,
     chunker_version: str,
-    evaluation_date: date,
-    time_scope: str,
     embedding_vector: list[float],
     embedding_model_id: str,
     chunk_top_k: int,
-    date_overrides: Mapping[uuid.UUID, tuple[date | None, date | None, bool]] | None = None,
 ) -> list[RetrievedChunk]:
-    """Найти лучшие chunks зафиксированной сборки по косинусной дистанции."""
+    """Найти лучшие chunks зафиксированного снимка по косинусной дистанции."""
 
     distance = ClauseEmbedding.embedding.cosine_distance(embedding_vector).label("distance")
     statement = (
         select(ClauseChunk, Clause, distance)
         .join(Clause, ClauseChunk.clause_id == Clause.id)
-        .join(DocumentVersion, Clause.document_version_id == DocumentVersion.id)
-        .join(
-            CorpusDocument,
-            CorpusDocument.document_version_id == DocumentVersion.id,
-        )
+        .join(CorpusDocument, Clause.corpus_document_id == CorpusDocument.id)
         .join(
             ClauseEmbedding,
             and_(
@@ -225,11 +131,6 @@ async def search_chunks(
         .where(
             CorpusDocument.corpus_version_id == corpus_version_id,
             ClauseChunk.chunker_version == chunker_version,
-            time_filter_condition(
-                evaluation_date,
-                time_scope,
-                date_overrides=date_overrides,
-            ),
         )
         .order_by(distance, ClauseChunk.id)
         .limit(chunk_top_k)
@@ -251,7 +152,7 @@ async def search_chunks(
                 ),
                 clause=ClauseData(
                     id=clause.id,
-                    document_version_id=clause.document_version_id,
+                    corpus_document_id=clause.corpus_document_id,
                     clause_key=clause.clause_key,
                     clause_ref=clause.clause_ref,
                     section_path=clause.section_path,
@@ -522,7 +423,7 @@ async def build_context(
             referenced: list[tuple[int, ClauseData]] = []
             for ref_clause in reference_clauses:
                 if (
-                    ref_clause.document_version_id != source_clause.document_version_id
+                    ref_clause.corpus_document_id != source_clause.corpus_document_id
                     or ref_clause.id == source_clause.id
                     or ref_clause.id in included_clauses
                 ):

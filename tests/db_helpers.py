@@ -58,8 +58,12 @@ def alembic_config(database_url: str) -> Config:
     return config
 
 
+def upgrade_database_to(database_url: str, revision: str) -> None:
+    command.upgrade(alembic_config(database_url), revision)
+
+
 def upgrade_database(database_url: str) -> None:
-    command.upgrade(alembic_config(database_url), "head")
+    upgrade_database_to(database_url, "head")
 
 
 def downgrade_database(database_url: str) -> None:
@@ -100,9 +104,9 @@ async def insert_query(
             """
             INSERT INTO queries (
                 mode, original_text, telegram_user_id, idempotency_key,
-                request_hash, corpus_version_id, rag_config_id, as_of_date
+                request_hash, corpus_version_id, rag_config_id
             ) VALUES ($1, 'Вопрос', 100, $2, 'hash', $3,
-                      '8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11', CURRENT_DATE)
+                      '8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11')
             RETURNING id
             """,
             mode,

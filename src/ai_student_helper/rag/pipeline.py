@@ -3,7 +3,7 @@ import hashlib
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any, Protocol
 
@@ -42,17 +42,20 @@ from ai_student_helper.rag.generation import (
 from ai_student_helper.rag.prompts import PromptConfigurationError, PromptSet, load_prompts
 from ai_student_helper.rag.retrieval import (
     EMBEDDING_DIMENSION,
-    ClauseCandidate,
     ClauseData,
     ContextResult,
     HistoryMessage,
     build_context,
     context_label_map,
     group_candidates,
-    has_applicable_clauses,
     search_chunks,
 )
 from ai_student_helper.rag.validation import ValidatedAnswer
+
+HISTORICAL_DATA_UNAVAILABLE_TEXT = (
+    "В корпусе нет исторических версий документов, поэтому подтвердить ответ "
+    "по правилам на прошлую дату невозможно."
+)
 
 
 class PipelineTransientError(Exception):
@@ -121,7 +124,6 @@ class QueryData:
     query_id: uuid.UUID
     original_text: str
     mode: str
-    as_of_date: date
     corpus_version_id: uuid.UUID
     corpus_embedding_model_id: str
     chunker_version: str
@@ -135,8 +137,6 @@ class SearchTrace:
     original_search_text: str
     rephrased: bool
     search_token_count: int
-    evaluation_date: date
-    time_scope: str
     embedding_model_id: str
     model_input_hash: str
     applied_filters: dict[str, Any]
@@ -145,7 +145,7 @@ class SearchTrace:
 def _clause_from_orm(clause: Clause) -> ClauseData:
     return ClauseData(
         id=clause.id,
-        document_version_id=clause.document_version_id,
+        corpus_document_id=clause.corpus_document_id,
         clause_key=clause.clause_key,
         clause_ref=clause.clause_ref,
         section_path=clause.section_path,
@@ -286,7 +286,6 @@ class RagPipelineImpl:
                 query_id=query.id,
                 original_text=query.original_text,
                 mode=query.mode,
-                as_of_date=query.as_of_date,
                 corpus_version_id=query.corpus_version_id,
                 corpus_embedding_model_id=corpus.embedding_model_id,
                 chunker_version=corpus.chunker_version,
@@ -318,8 +317,6 @@ class RagPipelineImpl:
         original_search_text: str,
         rephrased: bool,
         search_token_count: int,
-        evaluation_date: date,
-        time_scope: str,
         embedding_model_id: str,
         data: QueryData,
     ) -> SearchTrace:
@@ -328,16 +325,12 @@ class RagPipelineImpl:
             original_search_text=original_search_text,
             rephrased=rephrased,
             search_token_count=search_token_count,
-            evaluation_date=evaluation_date,
-            time_scope=time_scope,
             embedding_model_id=embedding_model_id,
             model_input_hash=_model_input_hash(search_text),
             applied_filters={
                 "corpus_version_id": str(data.corpus_version_id),
                 "chunker_version": data.chunker_version,
                 "embedding_artifact_sha256": data.config.embedding_artifact_sha256,
-                "time_scope": time_scope,
-                "evaluation_date": evaluation_date.isoformat(),
                 "top_k": data.config.top_k,
                 "chunk_top_k": data.config.chunk_top_k,
             },
@@ -362,8 +355,6 @@ class RagPipelineImpl:
                 original_search_text=trace.original_search_text,
                 rephrased=trace.rephrased,
                 search_token_count=trace.search_token_count,
-                evaluation_date=trace.evaluation_date,
-                time_scope=trace.time_scope,
                 strategy=data.config.retrieval_strategy,
                 chunk_top_k=data.config.chunk_top_k,
                 top_k=data.config.top_k,
@@ -549,7 +540,7 @@ class RagPipelineImpl:
                 model=context.generation_model_id,
                 question=data.original_text,
                 history=history,
-                as_of_date=data.as_of_date.isoformat(),
+                attempt_id=str(context.attempt_id),
             )
         except GenerationFailure as exc:
             raise PipelinePermanentError(exc.error_code) from exc
@@ -567,6 +558,23 @@ class RagPipelineImpl:
                 answer_text=answer_text,
                 reason_code=None,
                 clarification_question=interpretation.clarification_question,
+                validated=None,
+                context_result=None,
+            )
+            return PipelineSuccess(timings_ms=timings, persist=persist)
+
+        if interpretation.requires_historical_data:
+            answer_text = HISTORICAL_DATA_UNAVAILABLE_TEXT
+            if len(answer_text) > data.config.max_answer_chars:
+                raise PipelinePermanentError("ANSWER_TOO_LONG")
+            persist = self._persist_callback(
+                data=data,
+                trace=None,
+                timings=timings,
+                outcome=Outcome.INSUFFICIENT_EVIDENCE.value,
+                answer_text=answer_text,
+                reason_code="HISTORICAL_DATA_UNAVAILABLE",
+                clarification_question=None,
                 validated=None,
                 context_result=None,
             )
@@ -591,6 +599,7 @@ class RagPipelineImpl:
                     search_query=interpretation.search_query,
                     token_count=query_token_count,
                     max_tokens=data.config.embedding_max_input_tokens,
+                    attempt_id=str(context.attempt_id),
                 )
             except GenerationFailure as exc:
                 raise PipelinePermanentError(exc.error_code) from exc
@@ -600,77 +609,40 @@ class RagPipelineImpl:
             raise PipelinePermanentError("EMBEDDING_DIMENSION_MISMATCH")
         timings["embedding"] = (perf_counter() - embedding_started) * 1000
 
-        if interpretation.time_scope == "explicit_date":
-            evaluation_date = interpretation.evaluation_date
-            if evaluation_date is None:
-                raise PipelinePermanentError("INVALID_MODEL_OUTPUT")
-        else:
-            evaluation_date = data.as_of_date
-        time_scope = interpretation.time_scope
         trace = self._trace(
             search_text=search_text,
             original_search_text=original_search_text,
             rephrased=rephrased,
             search_token_count=search_token_count,
-            evaluation_date=evaluation_date,
-            time_scope=time_scope,
             embedding_model_id=embedding_model,
             data=data,
         )
 
         retrieval_started = perf_counter()
         async with self._session_factory() as session:
-            applicable = await has_applicable_clauses(
+            retrieved = await search_chunks(
                 session,
                 corpus_version_id=data.corpus_version_id,
-                evaluation_date=evaluation_date,
-                time_scope=time_scope,
+                chunker_version=data.chunker_version,
+                embedding_vector=vectors[0],
+                embedding_model_id=embedding_model,
+                chunk_top_k=data.config.chunk_top_k,
             )
-            retrieved = []
-            clause_candidates: list[ClauseCandidate] = []
+            clause_candidates = group_candidates(
+                retrieved,
+                top_k=data.config.top_k,
+            )
             reference_clauses: list[ClauseData] = []
-            if applicable:
-                retrieved = await search_chunks(
-                    session,
-                    corpus_version_id=data.corpus_version_id,
-                    chunker_version=data.chunker_version,
-                    evaluation_date=evaluation_date,
-                    time_scope=time_scope,
-                    embedding_vector=vectors[0],
-                    embedding_model_id=embedding_model,
-                    chunk_top_k=data.config.chunk_top_k,
-                )
-                clause_candidates = group_candidates(
-                    retrieved,
-                    top_k=data.config.top_k,
-                )
-                if clause_candidates:
-                    version_ids = {
-                        candidate.clause.document_version_id for candidate in clause_candidates
-                    }
-                    reference_rows = (
-                        await session.scalars(
-                            select(Clause).where(Clause.document_version_id.in_(version_ids))
-                        )
-                    ).all()
-                    reference_clauses = [_clause_from_orm(clause) for clause in reference_rows]
-
-        if not applicable:
-            reason_code = "NO_APPLICABLE_REVISION"
-            answer_text = "На указанную дату не найдено применимой редакции официального документа."
-            timings["retrieval"] = (perf_counter() - retrieval_started) * 1000
-            persist = self._persist_callback(
-                data=data,
-                trace=trace,
-                timings=timings,
-                outcome=Outcome.INSUFFICIENT_EVIDENCE.value,
-                answer_text=answer_text,
-                reason_code=reason_code,
-                clarification_question=None,
-                validated=None,
-                context_result=None,
-            )
-            return PipelineSuccess(timings_ms=timings, persist=persist)
+            if clause_candidates:
+                corpus_document_ids = {
+                    candidate.clause.corpus_document_id for candidate in clause_candidates
+                }
+                reference_rows = (
+                    await session.scalars(
+                        select(Clause).where(Clause.corpus_document_id.in_(corpus_document_ids))
+                    )
+                ).all()
+                reference_clauses = [_clause_from_orm(clause) for clause in reference_rows]
 
         async def count_context_tokens(texts: list[str]) -> list[int]:
             return await self._count_tokens(texts)
@@ -697,6 +669,7 @@ class RagPipelineImpl:
                 context=context_map,
                 max_answer_chars=data.config.max_answer_chars,
                 max_answer_repairs=data.config.max_answer_repairs,
+                attempt_id=str(context.attempt_id),
                 timings_ms=timings,
             )
         except GenerationFailure as exc:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
@@ -10,7 +10,6 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
-    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -72,16 +71,11 @@ class Outcome(StrEnum):
     CONFLICTING_SOURCES = "conflicting_sources"
 
 
-class TimeScope(StrEnum):
-    CURRENT = "current"
-    EXPLICIT_DATE = "explicit_date"
-
-
 class CorpusStatus(StrEnum):
-    DRAFT = "draft"
-    VALIDATED = "validated"
-    REJECTED = "rejected"
-    PUBLISHED = "published"
+    BUILDING = "building"
+    ACTIVE = "active"
+    ARCHIVED = "archived"
+    FAILED = "failed"
 
 
 class ExtractionStatus(StrEnum):
@@ -205,7 +199,6 @@ class Query(Base):
         ForeignKey("rag_configs.id", name="fk_queries_rag_config_id"),
         nullable=False,
     )
-    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("3"))
     current_attempt_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -484,10 +477,6 @@ class RetrievalRun(Base):
     __tablename__ = "retrieval_runs"
     __table_args__ = (
         UniqueConstraint("query_attempt_id", name="uq_retrieval_runs_query_attempt_id"),
-        CheckConstraint(
-            f"time_scope IN ({enum_values(TimeScope)})",
-            name="ck_retrieval_runs_time_scope",
-        ),
         CheckConstraint("search_token_count >= 0", name="ck_retrieval_runs_token_count"),
         CheckConstraint("chunk_top_k > 0", name="ck_retrieval_runs_chunk_top_k"),
         CheckConstraint("top_k > 0", name="ck_retrieval_runs_top_k"),
@@ -503,8 +492,6 @@ class RetrievalRun(Base):
     original_search_text: Mapped[str] = mapped_column(Text, nullable=False)
     rephrased: Mapped[bool] = mapped_column(Boolean, nullable=False)
     search_token_count: Mapped[int] = mapped_column(Integer, nullable=False)
-    evaluation_date: Mapped[date] = mapped_column(Date, nullable=False)
-    time_scope: Mapped[str] = mapped_column(String(16), nullable=False)
     strategy: Mapped[str] = mapped_column(Text, nullable=False)
     chunk_top_k: Mapped[int] = mapped_column(Integer, nullable=False)
     top_k: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -644,107 +631,17 @@ class RagState(Base):
     updated_at: Mapped[datetime] = created_at_column()
 
 
-class DocumentSource(Base):
-    __tablename__ = "document_sources"
-    __table_args__ = (
-        UniqueConstraint("document_key", name="uq_document_sources_document_key"),
-        CheckConstraint("source_kind = 'file'", name="ck_document_sources_source_kind"),
-        CheckConstraint("parser_key = 'docx'", name="ck_document_sources_parser_key"),
-        CheckConstraint(
-            "effective_to IS NULL OR effective_from IS NULL OR effective_to > effective_from",
-            name="ck_document_sources_effective_period",
-        ),
-    )
-
-    id: Mapped[uuid.UUID] = uuid_pk()
-    document_key: Mapped[str] = mapped_column(Text, nullable=False)
-    name: Mapped[str] = mapped_column(Text, nullable=False)
-    source_kind: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'file'"))
-    source_location: Mapped[str] = mapped_column(Text, nullable=False)
-    official_url: Mapped[str | None] = mapped_column(Text)
-    revision_label: Mapped[str | None] = mapped_column(Text)
-    approved_at: Mapped[date | None] = mapped_column(Date)
-    effective_from: Mapped[date | None] = mapped_column(Date)
-    effective_to: Mapped[date | None] = mapped_column(Date)
-    parser_key: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'docx'"))
-    enabled: Mapped[bool] = mapped_column(
-        Boolean,
-        nullable=False,
-        server_default=text("true"),
-    )
-    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    last_error_code: Mapped[str | None] = mapped_column(Text)
-
-
-class Document(Base):
-    __tablename__ = "documents"
-    __table_args__ = (UniqueConstraint("document_key", name="uq_documents_document_key"),)
-
-    id: Mapped[uuid.UUID] = uuid_pk()
-    source_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("document_sources.id", name="fk_documents_source_id"),
-        nullable=False,
-    )
-    document_key: Mapped[str] = mapped_column(Text, nullable=False)
-    title: Mapped[str] = mapped_column(Text, nullable=False)
-    document_type: Mapped[str | None] = mapped_column(Text)
-    issuer: Mapped[str | None] = mapped_column(Text)
-
-
-class DocumentVersion(Base):
-    __tablename__ = "document_versions"
-    __table_args__ = (
-        UniqueConstraint(
-            "document_id",
-            "content_hash",
-            "extraction_version",
-            name="uq_document_versions_content_hash_extraction",
-        ),
-        CheckConstraint("extraction_version > 0", name="ck_document_versions_extraction"),
-        CheckConstraint(
-            "effective_to IS NULL OR effective_from IS NULL OR effective_to > effective_from",
-            name="ck_document_versions_effective_period",
-        ),
-    )
-
-    id: Mapped[uuid.UUID] = uuid_pk()
-    document_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("documents.id", name="fk_document_versions_document_id"),
-        nullable=False,
-    )
-    extraction_version: Mapped[int] = mapped_column(
-        Integer,
-        nullable=False,
-        server_default=text("1"),
-    )
-    revision_label: Mapped[str | None] = mapped_column(Text)
-    approved_at: Mapped[date | None] = mapped_column(Date)
-    effective_from: Mapped[date | None] = mapped_column(Date)
-    effective_to: Mapped[date | None] = mapped_column(Date)
-    fetched_at: Mapped[datetime] = created_at_column()
-    official_url: Mapped[str | None] = mapped_column(Text)
-    artifact_uri: Mapped[str | None] = mapped_column(Text)
-    content_hash: Mapped[str] = mapped_column(Text, nullable=False)
-    extraction_status: Mapped[str] = mapped_column(
-        Text,
-        nullable=False,
-        server_default=text("'extracted'"),
-    )
-
-
 class Clause(Base):
     __tablename__ = "clauses"
     __table_args__ = (
-        UniqueConstraint("document_version_id", "clause_key", name="uq_clauses_version_clause_key"),
-        Index("ix_clauses_version_clause_ref", "document_version_id", "clause_ref"),
+        UniqueConstraint("corpus_document_id", "clause_key", name="uq_clauses_document_clause_key"),
+        Index("ix_clauses_document_clause_ref", "corpus_document_id", "clause_ref"),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
-    document_version_id: Mapped[uuid.UUID] = mapped_column(
+    corpus_document_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("document_versions.id", name="fk_clauses_document_version_id"),
+        ForeignKey("corpus_documents.id", name="fk_clauses_corpus_document_id"),
         nullable=False,
     )
     clause_key: Mapped[str] = mapped_column(Text, nullable=False)
@@ -837,7 +734,12 @@ class CorpusVersion(Base):
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,
-        server_default=text("'draft'"),
+        server_default=text("'building'"),
+    )
+    fingerprint: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        server_default=text("''"),
     )
     embedding_model_id: Mapped[str] = mapped_column(
         Text,
@@ -861,35 +763,43 @@ class CorpusVersion(Base):
         nullable=False,
         server_default=text("48"),
     )
-    base_corpus_version_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("corpus_versions.id", name="fk_corpus_versions_base"),
-    )
     validation_report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     dagster_run_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = created_at_column()
-    validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class CorpusDocument(Base):
     __tablename__ = "corpus_documents"
     __table_args__ = (
+        UniqueConstraint(
+            "corpus_version_id",
+            "document_key",
+            name="uq_corpus_documents_corpus_version_document_key",
+        ),
         ForeignKeyConstraint(
             ["corpus_version_id"],
             ["corpus_versions.id"],
             name="fk_corpus_documents_corpus_version_id",
         ),
-        ForeignKeyConstraint(
-            ["document_version_id"],
-            ["document_versions.id"],
-            name="fk_corpus_documents_document_version_id",
-        ),
     )
 
-    corpus_version_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
-    document_version_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
-    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    id: Mapped[uuid.UUID] = uuid_pk()
+    corpus_version_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    document_key: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    document_type: Mapped[str | None] = mapped_column(Text)
+    issuer: Mapped[str | None] = mapped_column(Text)
+    source_location: Mapped[str] = mapped_column(Text, nullable=False)
+    official_url: Mapped[str | None] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    artifact_uri: Mapped[str | None] = mapped_column(Text)
+    extraction_status: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        server_default=text("'extracted'"),
+    )
+    created_at: Mapped[datetime] = created_at_column()
 
 
 class CorpusState(Base):

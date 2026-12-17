@@ -14,6 +14,7 @@ from tests.db_helpers import (
     insert_query,
     run_async,
     upgrade_database,
+    upgrade_database_to,
 )
 
 TABLES = {
@@ -30,9 +31,6 @@ TABLES = {
     "retrieval_candidates",
     "rag_configs",
     "rag_state",
-    "document_sources",
-    "documents",
-    "document_versions",
     "clauses",
     "clause_chunks",
     "clause_embeddings",
@@ -58,14 +56,42 @@ def migrated_database_url(empty_database_url):
     return empty_database_url
 
 
-def insert_corpus_version(url: str, label: str = "c1"):
+def insert_corpus_version(
+    url: str,
+    label: str = "c1",
+    *,
+    status: str = "active",
+    fingerprint: str = "fingerprint",
+) -> uuid.UUID:
     return run_async(
         fetch_value(
             url,
-            "INSERT INTO corpus_versions (version_label, embedding_model_id, "
-            "embedding_artifact_sha256, chunker_version) "
-            "VALUES ($1, 'Qwen/Qwen3-Embedding-0.6B-int8-onnx', 'sha', 'v1') RETURNING id",
+            "INSERT INTO corpus_versions (version_label, status, fingerprint, "
+            "embedding_model_id, embedding_artifact_sha256, chunker_version) "
+            "VALUES ($1, $2, $3, 'Qwen/Qwen3-Embedding-0.6B-int8-onnx', 'sha', 'v1') "
+            "RETURNING id",
             label,
+            status,
+            fingerprint,
+        )
+    )
+
+
+def insert_corpus_document(
+    url: str,
+    corpus_version_id: uuid.UUID,
+    *,
+    document_key: str = "doc",
+) -> uuid.UUID:
+    return run_async(
+        fetch_value(
+            url,
+            "INSERT INTO corpus_documents (corpus_version_id, document_key, title, "
+            "source_location, official_url, content_hash, artifact_uri) "
+            "VALUES ($1, $2, 'Документ', 'doc.docx', 'https://example.edu/doc', 'hash', "
+            "'artifacts/hash.docx') RETURNING id",
+            corpus_version_id,
+            document_key,
         )
     )
 
@@ -104,6 +130,39 @@ def test_migration_upgrade_and_rollback(empty_database_url) -> None:
         )
         == 0
     )
+
+
+def test_migration_resets_active_pointer_of_empty_snapshot(empty_database_url) -> None:
+    upgrade_database_to(empty_database_url, "0003_local_qwen_embeddings")
+    snapshot_id = run_async(
+        fetch_value(
+            empty_database_url,
+            "INSERT INTO corpus_versions (version_label, status, embedding_model_id, "
+            "embedding_artifact_sha256, chunker_version) "
+            "VALUES ('legacy', 'published', 'Qwen/Qwen3-Embedding-0.6B-int8-onnx', 'sha', 'v1') "
+            "RETURNING id",
+        )
+    )
+    run_async(
+        execute(
+            empty_database_url,
+            "INSERT INTO corpus_state (scope, active_corpus_version_id) VALUES ('production', $1)",
+            snapshot_id,
+        )
+    )
+
+    upgrade_database(empty_database_url)
+
+    status = run_async(
+        fetch_value(
+            empty_database_url,
+            "SELECT status FROM corpus_versions WHERE id = $1",
+            snapshot_id,
+        )
+    )
+    active_count = run_async(fetch_value(empty_database_url, "SELECT count(*) FROM corpus_state"))
+    assert status == "archived"
+    assert active_count == 0
 
 
 def test_seed_rag_config_v1_and_state(migrated_database_url) -> None:
@@ -154,10 +213,10 @@ def test_queries_check_constraints(migrated_database_url) -> None:
                 """
                 INSERT INTO queries (
                     mode, original_text, telegram_user_id, status, idempotency_key,
-                    request_hash, corpus_version_id, rag_config_id, as_of_date
+                    request_hash, corpus_version_id, rag_config_id
                 ) VALUES (
                     'private', 'q', 1, 'accepted', 'key-1', 'h', $1,
-                    '8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11', CURRENT_DATE
+                    '8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11'
                 )
                 """,
                 corpus_version_id,
@@ -171,10 +230,10 @@ def test_queries_check_constraints(migrated_database_url) -> None:
                 """
                 INSERT INTO queries (
                     mode, original_text, telegram_user_id, idempotency_key, request_hash,
-                    corpus_version_id, rag_config_id, as_of_date, max_attempts
+                    corpus_version_id, rag_config_id, max_attempts
                 ) VALUES (
                     'inline', 'q', 1, 'key-2', 'h', $1,
-                    '8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11', CURRENT_DATE, 0
+                    '8d8e0f0d-1d7c-4a0f-9d1a-4a0e3d1c2b11', 0
                 )
                 """,
                 corpus_version_id,
@@ -292,35 +351,17 @@ def test_delivery_address_rules_and_uniqueness(migrated_database_url) -> None:
 
 
 def test_chunks_uniqueness_and_vector_dimension(migrated_database_url) -> None:
-    source_id = run_async(
-        fetch_value(
-            migrated_database_url,
-            "INSERT INTO document_sources (document_key, name, source_location) "
-            "VALUES ('doc', 'Документ', 'doc.docx') RETURNING id",
-        )
-    )
-    document_id = run_async(
-        fetch_value(
-            migrated_database_url,
-            "INSERT INTO documents (source_id, document_key, title) "
-            "VALUES ($1, 'doc', 'Документ') RETURNING id",
-            source_id,
-        )
-    )
-    version_id = run_async(
-        fetch_value(
-            migrated_database_url,
-            "INSERT INTO document_versions (document_id, content_hash) "
-            "VALUES ($1, 'hash') RETURNING id",
-            document_id,
-        )
+    corpus_version_id = insert_corpus_version(migrated_database_url)
+    corpus_document_id = insert_corpus_document(
+        migrated_database_url,
+        corpus_version_id,
     )
     clause_id = run_async(
         fetch_value(
             migrated_database_url,
-            "INSERT INTO clauses (document_version_id, clause_key, ordinal, text_exact, "
+            "INSERT INTO clauses (corpus_document_id, clause_key, ordinal, text_exact, "
             "text_for_search) VALUES ($1, '1', 0, 'Текст', 'Текст') RETURNING id",
-            version_id,
+            corpus_document_id,
         )
     )
     chunk_id = run_async(
@@ -370,25 +411,22 @@ def test_chunks_uniqueness_and_vector_dimension(migrated_database_url) -> None:
         )
 
 
-def test_document_sources_parser_key_constraint(migrated_database_url) -> None:
-    with pytest.raises(asyncpg.CheckViolationError):
-        run_async(
-            execute(
-                migrated_database_url,
-                "INSERT INTO document_sources "
-                "(document_key, name, source_location, parser_key) "
-                "VALUES ('doc', 'Документ', 'doc.docx', 'pdf')",
-            )
-        )
-
-    source_id = run_async(
-        fetch_value(
-            migrated_database_url,
-            "INSERT INTO document_sources (document_key, name, source_location) "
-            "VALUES ('doc', 'Документ', 'doc.docx') RETURNING id",
-        )
+def test_corpus_documents_uniqueness_and_snapshot_status(migrated_database_url) -> None:
+    corpus_version_id = insert_corpus_version(
+        migrated_database_url,
+        status="building",
+        fingerprint="fp",
     )
-    assert source_id is not None
+    insert_corpus_document(migrated_database_url, corpus_version_id, document_key="doc")
+    with pytest.raises(asyncpg.UniqueViolationError):
+        insert_corpus_document(migrated_database_url, corpus_version_id, document_key="doc")
+
+    with pytest.raises(asyncpg.CheckViolationError):
+        insert_corpus_version(
+            migrated_database_url,
+            label="bad-status",
+            status="published",
+        )
 
 
 def test_answer_outcome_constraint(migrated_database_url) -> None:

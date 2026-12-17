@@ -1,5 +1,4 @@
 import uuid
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -215,15 +214,12 @@ async def test_answered_pipeline_persists_answer_citations_and_trace(
     assert run.original_search_text == "перенос пересдачи"
     assert run.rephrased is False
     assert run.search_token_count == 2
-    assert run.evaluation_date == query.as_of_date
-    assert run.time_scope == "current"
     assert run.strategy == "chunk_cosine"
     assert run.chunk_top_k == 20
     assert run.top_k == 5
     assert run.chunker_version == "v1"
     assert run.embedding_model_id == DEFAULT_EMBEDDING_MODEL
     assert len(run.model_input_hash) == 64
-    assert run.applied_filters["time_scope"] == "current"
     assert run.applied_filters["embedding_artifact_sha256"] == DEFAULT_EMBEDDING_SHA
     candidates = await fetch_candidates(session_factory, run.id)
     assert len(candidates) == 1
@@ -239,8 +235,13 @@ async def test_answered_pipeline_persists_answer_citations_and_trace(
     interpretation_payload = chat_user_payload(fake.chat_calls[0][1])
     assert interpretation_payload["question"] == "Можно ли перенести пересдачу?"
     assert interpretation_payload["history"] == []
+    assert interpretation_payload["attempt_id"] == str(attempts[0].id)
     generation_payload = chat_user_payload(fake.chat_calls[1][1])
     assert generation_payload["max_answer_chars"] == 3000
+    assert generation_payload["attempt_id"] == str(attempts[0].id)
+    forbidden = {"chat_id", "inline_message_id", "telegram_user_id"}
+    assert forbidden.isdisjoint(interpretation_payload)
+    assert forbidden.isdisjoint(generation_payload)
     fragment = generation_payload["fragments"][0]
     assert fragment["label"] == "C1"
     assert fragment["full_clause"] is True
@@ -424,7 +425,7 @@ async def test_conflicting_sources_requires_two_clauses(
     assert citations[0].clause_id != citations[1].clause_id
 
 
-async def test_no_applicable_revision_skips_generation(
+async def test_historical_question_returns_unavailable_without_search(
     client,
     session_factory,
     corpus_id,
@@ -432,12 +433,7 @@ async def test_no_applicable_revision_skips_generation(
     await add_document(
         session_factory,
         corpus_version_id=corpus_id,
-        spec=DocumentSpec(
-            clauses=[ClauseSpec(text="Пересдачу можно перенести при наличии справки.")],
-            effective_from=None,
-            effective_to=None,
-            is_current=True,
-        ),
+        clauses=[ClauseSpec(text="Пересдачу можно перенести при наличии справки.")],
     )
     query_id = await create_ready_private_query(
         client,
@@ -447,8 +443,7 @@ async def test_no_applicable_revision_skips_generation(
         chat_responses=[
             interpretation_json(
                 search_query="перенос пересдачи 2025",
-                time_scope="explicit_date",
-                evaluation_date="2025-05-01",
+                requires_historical_data=True,
             )
         ]
     )
@@ -458,18 +453,15 @@ async def test_no_applicable_revision_skips_generation(
     answer = await fetch_answer(session_factory, query_id)
     assert answer is not None
     assert answer.outcome == "insufficient_evidence"
-    assert answer.reason_code == "NO_APPLICABLE_REVISION"
+    assert answer.reason_code == "HISTORICAL_DATA_UNAVAILABLE"
+    assert "исторических" in answer.answer_text
     assert len(fake.chat_calls) == 1
-    assert len(embedding.embed_calls) == 1
+    assert embedding.embed_calls == []
     attempts = await fetch_attempts(session_factory, query_id)
-    run = await fetch_run(session_factory, attempts[0].id)
-    assert run is not None
-    assert run.time_scope == "explicit_date"
-    assert run.evaluation_date == date(2025, 5, 1)
-    assert await fetch_candidates(session_factory, run.id) == []
+    assert await fetch_run(session_factory, attempts[0].id) is None
 
 
-async def test_future_effective_revision_is_not_used_for_current_query(
+async def test_historical_question_answer_too_long_fails_permanently(
     client,
     session_factory,
     corpus_id,
@@ -477,20 +469,32 @@ async def test_future_effective_revision_is_not_used_for_current_query(
     await add_document(
         session_factory,
         corpus_version_id=corpus_id,
-        spec=DocumentSpec(
-            clauses=[ClauseSpec(text="Пересдачу можно перенести.")],
-            effective_from=date(2030, 1, 1),
-            is_current=True,
-        ),
+        clauses=[ClauseSpec(text="Пересдачу можно перенести при наличии справки.")],
     )
-    query_id = await create_ready_private_query(client)
-    fake = FakeGigaChatClient(chat_responses=[interpretation_json()])
+    await set_rag_config(session_factory, max_answer_chars=10)
+    query_id = await create_ready_private_query(
+        client,
+        text="Можно ли было перенести пересдачу в 2025 году?",
+    )
+    fake = FakeGigaChatClient(
+        chat_responses=[
+            interpretation_json(
+                search_query="перенос пересдачи 2025",
+                requires_historical_data=True,
+            )
+        ]
+    )
+    embedding = FakeEmbeddingModel()
 
-    assert await run_query(session_factory, query_id, fake) == "completed"
-    answer = await fetch_answer(session_factory, query_id)
-    assert answer is not None
-    assert answer.reason_code == "NO_APPLICABLE_REVISION"
-    assert len(fake.chat_calls) == 1
+    assert await run_query(session_factory, query_id, fake, embedding) == "permanent_error"
+    query, delivery = await fetch_query_and_delivery(session_factory, query_id)
+    assert query is not None
+    assert query.status == "failed"
+    assert query.error_code == "ANSWER_TOO_LONG"
+    assert delivery is not None
+    assert delivery.status == "ready"
+    assert await fetch_answer(session_factory, query_id) is None
+    assert embedding.embed_calls == []
 
 
 async def test_invalid_citation_repaired_successfully(
@@ -526,10 +530,17 @@ async def test_invalid_citation_repaired_successfully(
     assert await run_query(session_factory, query_id, fake) == "completed"
     assert len(fake.chat_calls) == 3
     assert "исправляешь" in chat_system_prompt(fake.chat_calls[2][1])
-    repair_payload = chat_user_payload(fake.chat_calls[2][1])
+    attempts = await fetch_attempts(session_factory, query_id)
+    payloads = [chat_user_payload(call[1]) for call in fake.chat_calls]
+    assert all(payload["attempt_id"] == str(attempts[0].id) for payload in payloads)
+    assert all(
+        {"chat_id", "inline_message_id", "telegram_user_id"}.isdisjoint(payload)
+        for payload in payloads
+    )
+    repair_payload = payloads[2]
     assert repair_payload["previous_output"] == invalid
     assert repair_payload["errors"]
-    assert repair_payload["fragments"] == chat_user_payload(fake.chat_calls[1][1])["fragments"]
+    assert repair_payload["fragments"] == payloads[1]["fragments"]
     answer = await fetch_answer(session_factory, query_id)
     assert answer is not None
     assert answer.outcome == "answered"
@@ -666,6 +677,12 @@ async def test_long_search_query_is_rephrased_for_embedding(
     assert query is not None
     assert query.original_text == "Длинный вопрос студента"
     attempts = await fetch_attempts(session_factory, query_id)
+    payloads = [chat_user_payload(call[1]) for call in fake.chat_calls]
+    assert all(payload["attempt_id"] == str(attempts[0].id) for payload in payloads)
+    assert all(
+        {"chat_id", "inline_message_id", "telegram_user_id"}.isdisjoint(payload)
+        for payload in payloads
+    )
     run = await fetch_run(session_factory, attempts[0].id)
     assert run is not None
     assert run.rephrased is True
