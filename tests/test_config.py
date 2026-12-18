@@ -54,4 +54,5 @@ def test_settings_default_paths() -> None:
     assert settings.sources_path == Path("data/sources.yaml")
     assert settings.artifacts_dir == Path("artifacts")
     assert settings.prompts_dir == Path("prompts")
+    assert settings.gigachat_ca_bundle_file == Path("docker/certs/russian_trusted_root_ca.cer")
     assert settings.telegram_proxy_url == ""
