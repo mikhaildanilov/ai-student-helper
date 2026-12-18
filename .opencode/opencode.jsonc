@@ -1,9 +1,10 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "executor",
+  "instructions": [".opencode/AGENTS.md"],
     /*"policies": [
-        { "action": "tool.use", "resource": "edit:README.md", "effect": "deny" },
-        { "action": "tool.use", "resource": "edit:AGENTS.md", "effect": "deny" }
+        { "action": "tool.use", "resource": "edit:docs/architecture.md", "effect": "deny" },
+        { "action": "tool.use", "resource": "edit:.opencode/AGENTS.md", "effect": "deny" }
     ],*/
   "agents": {
     "executor": {

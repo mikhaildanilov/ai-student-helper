@@ -28,7 +28,7 @@ COPY --from=builder /app/alembic /app/alembic
 COPY --from=builder /app/alembic.ini /app/alembic.ini
 COPY --from=builder /app/prompts /app/prompts
 COPY --from=builder /app/README.md /app/README.md
-COPY certs/russian_trusted_root_ca.cer /app/certs/russian_trusted_root_ca.cer
+COPY docker/certs/russian_trusted_root_ca.cer /app/certs/russian_trusted_root_ca.cer
 COPY docker/dagster/dagster.yaml /app/dagster_home/dagster.yaml
 RUN mkdir -p /app/artifacts \
     && chown -R app:app /app

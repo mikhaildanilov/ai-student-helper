@@ -28,7 +28,7 @@ from tests.db_helpers import (
 )
 
 
-def test_role_privilege_matrix_matches_README() -> None:
+def test_role_privilege_matrix_matches_architecture() -> None:
     assert set(ROLE_TABLE_PRIVILEGES) == set(ROLE_NAMES)
     assert ROLE_TABLE_PRIVILEGES["api"]["outbox_events"] == ("INSERT",)
     assert "dialogs" not in ROLE_TABLE_PRIVILEGES["dagster"]

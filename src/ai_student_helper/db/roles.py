@@ -151,7 +151,7 @@ async def configure_roles(
     admin_database_url: str,
     role_passwords: Mapping[str, str],
 ) -> None:
-    """Идемпотентно создать роли приложения и выдать права из README."""
+    """Идемпотентно создать роли приложения и выдать права из docs/architecture.md."""
 
     missing = [role for role in ROLE_NAMES if not role_passwords.get(role)]
     if missing:

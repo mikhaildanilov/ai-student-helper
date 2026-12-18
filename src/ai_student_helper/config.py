@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     gigachat_client_secret: str = ""
     gigachat_base_url: str = "https://gigachat.devices.sberbank.ru/api/v1"
     gigachat_scope: str = "GIGACHAT_API_PERS"
-    gigachat_ca_bundle_file: Path | None = Path("certs/russian_trusted_root_ca.cer")
+    gigachat_ca_bundle_file: Path | None = Path("docker/certs/russian_trusted_root_ca.cer")
     gigachat_verify_ssl_certs: bool = True
     embedding_model_id: str = "Qwen/Qwen3-Embedding-0.6B-int8-onnx"
     embedding_onnx_model_path: Path = Path("models/qwen3-embedding-0.6b-int8-onnx/model.onnx")

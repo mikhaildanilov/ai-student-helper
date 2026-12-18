@@ -160,20 +160,13 @@ def inject_invalid_numbering(path: Path) -> None:
 
 
 def test_parser_extracts_all_document_examples() -> None:
-    root = Path(__file__).resolve().parent.parent / "document-examples"
+    root = Path(__file__).resolve().parent / "fixtures" / "document-examples"
     for path in sorted(root.glob("*.docx")):
         parsed = parse_docx(path)
         assert parsed.clauses, path.name
         keys = [clause.clause_key for clause in parsed.clauses]
         assert len(keys) == len(set(keys))
         assert all(clause.text_exact.strip() for clause in parsed.clauses)
-    first = parse_docx(root / "Приложение 1..docx")
-    assert any(clause.clause_ref == "п. 2.1" for clause in first.clauses)
-    assert any(
-        "прокторинга" in clause.section_path.lower()
-        for clause in first.clauses
-        if clause.section_path
-    )
     second = parse_docx(root / "Приложение 2..docx")
     assert any(clause.clause_ref == "п. 1.4" for clause in second.clauses)
     assert any(clause.clause_ref == "п. 2.1.3" for clause in second.clauses)

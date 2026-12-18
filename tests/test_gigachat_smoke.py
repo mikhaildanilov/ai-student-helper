@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(
 async def test_gigachat_real_smoke() -> None:
     settings = Settings(
         _env_file=ROOT / ".env",
-        gigachat_ca_bundle_file=ROOT / "certs" / "russian_trusted_root_ca.cer",
+        gigachat_ca_bundle_file=ROOT / "docker" / "certs" / "russian_trusted_root_ca.cer",
     )
     assert settings.resolved_gigachat_credentials
 

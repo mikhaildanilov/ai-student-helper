@@ -195,6 +195,7 @@ def test_dockerfile_and_monitoring_assets() -> None:
     assert "COPY prompts ./prompts" in dockerfile
     assert "COPY src ./src" in dockerfile
     assert "COPY docker/dagster/dagster.yaml" in dockerfile
+    assert "COPY docker/certs/russian_trusted_root_ca.cer" in dockerfile
     assert "USER app" in dockerfile
     assert ".env" not in dockerfile
 
